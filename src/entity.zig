@@ -23,13 +23,14 @@ extern "C" fn http_context_get_address(ctx: *HttpContext) callconv(.c) Slice(u8)
 extern "C" fn http_context_get_peer_address(ctx: *HttpContext) callconv(.c) Slice(u8);
 extern "C" fn http_context_get_ip(ctx: *const HttpContext) callconv(.c) CIpAddress;
 extern "C" fn http_context_get_method(ctx: *const HttpContext) callconv(.c) HttpMethod;
+extern "C" fn http_context_get_param(ctx: *const HttpContext, name: Slice(u8)) callconv(.c) OptionalSlice;
 extern "C" fn http_context_local_get(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, status: ?*u8) callconv(.c) ?*anyopaque;
 extern "C" fn http_context_local_set(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, ptr: ?*anyopaque, destroy: ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) bool;
 extern "C" fn http_context_local_remove(ctx: *HttpContext, key: Slice(u8)) callconv(.c) bool;
 extern "C" fn http_context_stream_begin(ctx: *HttpContext) callconv(.c) bool;
 extern "C" fn http_context_stream_write(ctx: *HttpContext, ptr: [*]const u8, size: usize) callconv(.c) bool;
 
-pub const HttpMethod = enum(u8) { GET, POST, OPTIONS };
+pub const HttpMethod = enum(u8) { GET, POST, OPTIONS, PUT, PATCH, DELETE };
 
 const CIpAddress = extern struct {
     /// 4 or 6
@@ -173,6 +174,13 @@ pub const HttpContext = opaque {
         return http_context_get_method(self);
     }
 
+    /// Value of `{name}` from the route path as it is in the URL (not percent-decoded),
+    /// valid until the handler returns
+    pub inline fn param(self: *const HttpContext, name: []const u8) ?[]const u8 {
+        const value = http_context_get_param(self, Slice(u8).fromNative(name));
+        return if (value.ptr) |ptr| ptr[0..value.len] else null;
+    }
+
     pub fn beginStream(self: *HttpContext, code: HttpCode) error{ClientGone}!ResponseStream {
         http_context_get_response(self).setCode(code);
 
@@ -276,9 +284,9 @@ const HttpContextMeta = struct {
     }
 };
 
-const HeaderValue = extern struct { ptr: ?[*]const u8, len: usize };
+const OptionalSlice = extern struct { ptr: ?[*]const u8, len: usize };
 
-extern "C" fn http_headers_get(headers: *const HttpHeaders, name: Slice(u8)) callconv(.c) HeaderValue;
+extern "C" fn http_headers_get(headers: *const HttpHeaders, name: Slice(u8)) callconv(.c) OptionalSlice;
 extern "C" fn http_headers_set(headers: *HttpHeaders, name: c_str, value: c_str) callconv(.c) void;
 extern "C" fn http_headers_set_default(headers: *HttpHeaders, name: c_str, value: c_str) callconv(.c) void;
 extern "C" fn http_headers_set_normal(headers: *HttpHeaders, name: c_str, value: c_str) callconv(.c) void;
