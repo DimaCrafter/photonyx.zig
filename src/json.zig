@@ -4,9 +4,21 @@ const Type = std.builtin.Type;
 const common = @import("./common.zig");
 const c_str = common.c_str;
 const Shared = common.Shared;
+const DateTime = @import("./datetime.zig").DateTime;
+
+extern "C" fn datetime_to_iso(value: *const DateTime) callconv(.c) c_str;
 
 extern "C" fn json_get(obj: *const Json, key: c_str) callconv(.c) ?*const Json;
+extern "C" fn json_at(value: *const Json, index: usize) callconv(.c) ?*const Json;
+extern "C" fn json_len(value: *const Json) callconv(.c) usize;
+extern "C" fn json_clone(value: *const Json) callconv(.c) *Json;
 extern "C" fn json_as_str(obj: *const Json) callconv(.c) ?c_str;
+extern "C" fn json_as_str_ref(obj: *const Json, len: *usize) callconv(.c) ?[*]const u8;
+extern "C" fn json_is_null(obj: *const Json) callconv(.c) bool;
+extern "C" fn json_as_bool(obj: *const Json, out: *bool) callconv(.c) bool;
+extern "C" fn json_as_f64(obj: *const Json, out: *f64) callconv(.c) bool;
+extern "C" fn json_as_i64(obj: *const Json, out: *i64) callconv(.c) bool;
+extern "C" fn json_as_u64(obj: *const Json, out: *u64) callconv(.c) bool;
 
 extern "C" fn json_new_object() callconv(.c) *Json;
 extern "C" fn json_set(obj: *Json, key: c_str, value: *Json) callconv(.c) bool;
@@ -18,6 +30,7 @@ extern "C" fn json_push(list: *Json, value: *Json) callconv(.c) bool;
 
 extern "C" fn json_new_null() callconv(.c) *Json;
 extern "C" fn json_new_number(value: f64) callconv(.c) *Json;
+extern "C" fn json_new_integer(positive: bool, magnitude: u64) callconv(.c) *Json;
 extern "C" fn json_new_bool(value: bool) callconv(.c) *Json;
 extern "C" fn json_new_str(value: c_str) callconv(.c) *Json;
 extern "C" fn json_drop(value: *Json) callconv(.c) void;
@@ -31,24 +44,74 @@ pub const Json = opaque {
         return json_get(self, key);
     }
 
+    /// `null` if the value is not an array or the index is out of bounds
+    pub inline fn at(self: *const Json, index: usize) ?*const Json {
+        return json_at(self, index);
+    }
+
+    /// Number of array items or object keys, 0 for other values
+    pub inline fn len(self: *const Json) usize {
+        return json_len(self);
+    }
+
     pub inline fn asStr(self: *const Json) ?c_str {
         return json_as_str(self);
     }
 
-    pub inline fn asEnum(self: *const Json, comptime E: type) !E {
-        const enum_meta = @typeInfo(E).@"enum";
+    pub inline fn asEnum(self: *const Json, comptime E: type) AsError!E {
+        comptime std.debug.assert(@typeInfo(E) == .@"enum");
+        return self.as(E);
+    }
 
-        const value = self.asStr() orelse {
-            return error.InvalidType;
-        };
+    pub const AsError = error{ InvalidType, InvalidNumber, InvalidEnumString };
 
-        inline for (enum_meta.field_names) |name| {
-            if (std.mem.eql(u8, name, value[0..std.mem.len(value)])) {
-                return @field(E, name);
-            }
+    /// `[]const u8` points into this value and is valid until it is changed or freed.
+    /// `error.InvalidNumber`: the number is fractional or out of range for the integer `T`.
+    pub fn as(self: *const Json, comptime T: type) AsError!T {
+        if (T == []const u8) {
+            var str_len: usize = undefined;
+            const ptr = json_as_str_ref(self, &str_len) orelse return error.InvalidType;
+            return ptr[0..str_len];
         }
 
-        return error.InvalidEnumString;
+        switch (@typeInfo(T)) {
+            .bool => {
+                var value: bool = undefined;
+                return if (json_as_bool(self, &value)) value else error.InvalidType;
+            },
+            .float => {
+                var value: f64 = undefined;
+                return if (json_as_f64(self, &value)) @floatCast(value) else error.InvalidType;
+            },
+            .int => |int| {
+                _ = try self.as(f64);
+
+                if (int.signedness == .signed) {
+                    var value: i64 = undefined;
+                    if (!json_as_i64(self, &value)) return error.InvalidNumber;
+                    return std.math.cast(T, value) orelse error.InvalidNumber;
+                } else {
+                    var value: u64 = undefined;
+                    if (!json_as_u64(self, &value)) return error.InvalidNumber;
+                    return std.math.cast(T, value) orelse error.InvalidNumber;
+                }
+            },
+            .@"enum" => |enum_meta| {
+                const name = try self.as([]const u8);
+                inline for (enum_meta.field_names) |field_name| {
+                    if (std.mem.eql(u8, field_name, name)) {
+                        return @field(T, field_name);
+                    }
+                }
+
+                return error.InvalidEnumString;
+            },
+            .optional => |optional| {
+                if (json_is_null(self)) return null;
+                return try self.as(optional.child);
+            },
+            else => @compileError("Unable to read a JSON value as '" ++ @typeName(T) ++ "'"),
+        }
     }
 
     /// Set value for object key. Passed `value` will be managed by the object.
@@ -102,6 +165,10 @@ pub const Json = opaque {
                 return initBool(value);
             },
             .int, .comptime_int => {
+                if (std.math.cast(u64, @abs(value))) |magnitude| {
+                    return json_new_integer(value >= 0, magnitude);
+                }
+
                 return initNumber(@as(f64, @floatFromInt(value)));
             },
             .float, .comptime_float => {
@@ -125,43 +192,58 @@ pub const Json = opaque {
                 }
             },
             .array => |arrayInfo| {
-                if (arrayInfo.sentinel().? == 0 and arrayInfo.child == u8) {
-                    return initStr(&value);
+                if (arrayInfo.child == u8) {
+                    return from(@as([]const u8, &value));
                 }
 
-                var list = initArray();
-                inline for (0..arrayInfo.len) |i| {
-                    _ = list.push(from(value[i]));
-                }
-
-                return list;
+                return fromItems(&value);
             },
             .pointer => |ptrInfo| {
-                if (ptrInfo.size == .one) {
-                    if (ptrInfo.child == Json) {
-                        return value;
-                    } else {
-                        return from(value.*);
-                    }
-                } else if (ptrInfo.size == .slice) {
-                    if (ptrInfo.sentinel()) |sentinel| {
-                        if (sentinel == 0 and ptrInfo.child == u8) {
+                switch (ptrInfo.size) {
+                    .one => {
+                        if (T == *Json) {
+                            return value;
+                        } else if (ptrInfo.child == Json) {
+                            return json_clone(value);
+                        } else if (ptrInfo.child == DateTime) {
+                            const raw = datetime_to_iso(value);
+                            defer common.strDeinit(raw);
+
+                            return initStr(raw);
+                        } else if (@typeInfo(ptrInfo.child) == .@"opaque") {
+                            @compileError("Unable to interpret '" ++ @typeName(T) ++ "' as a JSON value");
+                        } else {
+                            return from(value.*);
+                        }
+                    },
+                    .slice => {
+                        if (ptrInfo.child != u8) {
+                            return fromItems(value);
+                        }
+
+                        if (ptrInfo.sentinel()) |sentinel| {
+                            if (sentinel == 0) {
+                                return initStr(value);
+                            }
+                        }
+
+                        const tmp = common.ra.dupeSentinel(u8, value, 0) catch {
+                            // todo! remove this when c_str will be replaced with slice
+                            return initNull();
+                        };
+                        defer common.ra.free(tmp);
+
+                        return initStr(tmp);
+                    },
+                    .many => {
+                        if (ptrInfo.child == u8 and ptrInfo.sentinel() == 0) {
                             return initStr(value);
                         }
-                    } else {
-                        if (ptrInfo.child == u8) {
-                            const tmp = common.ra.dupeSentinel(u8, value, 0) catch {
-                                // todo! remove this when c_str will be replaced with slice
-                                return initNull();
-                            };
-                            defer common.ra.free(tmp);
-
-                            return initStr(tmp);
-                        }
-                    }
+                    },
+                    else => {},
                 }
 
-                @compileError("Unable to interpret pointer " ++ @typeName(T) ++ "' as a JSON value");
+                @compileError("Unable to interpret pointer '" ++ @typeName(T) ++ "' as a JSON value");
             },
             .@"enum" => {
                 return from(@tagName(value));
@@ -184,6 +266,15 @@ pub const Json = opaque {
                 }
             },
         }
+    }
+
+    fn fromItems(items: anytype) *Json {
+        const list = initArray();
+        for (items) |item| {
+            _ = list.push(from(item));
+        }
+
+        return list;
     }
 
     /// Creates new owned `Json` instance for `anytype` or reference for `*Json`

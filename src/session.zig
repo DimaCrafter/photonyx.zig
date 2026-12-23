@@ -12,8 +12,9 @@ pub const Session = opaque {
     }
 
     pub inline fn set(self: *Session, key: c_str, value: anytype) void {
-        var value_json = Json.fromOrRef(value);
-        _ = session_get_data(self).set(key, value_json.move());
+        // The session takes ownership, so `*const Json` must be copied
+        const json = Json.from(value);
+        _ = session_get_data(self).set(key, json);
     }
 
     pub inline fn destroy(self: *Session) void {
