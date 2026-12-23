@@ -9,6 +9,9 @@ pub const Query = @import("query.zig").Query;
 
 const entity = @import("entity.zig");
 
+const insert_impl = @import("insert.zig");
+pub const InsertError = insert_impl.InsertError;
+
 const common = @import("../common.zig");
 const c_str = common.c_str;
 
@@ -80,16 +83,20 @@ pub const Column = struct {
     enum_db: ?[]const []const u8 = null,
     /// Database representation of enum values (by ordinal), when stored as a number
     enum_int: ?[]const i64 = null,
+    /// `null` in `Insert` leaves the column to the database
+    db_default: bool = false,
 };
 
 pub const TableOptions = struct {
     db: [:0]const u8,
     model: [:0]const u8,
     columns: []const Column,
+    /// Name of the `auto` field
+    auto: ?[]const u8 = null,
 };
 
-/// `W` and `F` are separate parameters because ZLS has limited depth
-pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime options: TableOptions) type {
+/// `W`, `F` and `I` are separate parameters because ZLS has limited depth
+pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: type, comptime options: TableOptions) type {
     comptime {
         const fields_len = @typeInfo(T).@"struct".field_names.len;
         if (fields_len != options.columns.len or @typeInfo(W).@"struct".field_names.len != fields_len) {
@@ -100,6 +107,8 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime opti
     return struct {
         var handle: ?*ModelHandle = null;
         var default_conn: ?*DatabaseConnection = null;
+
+        const InsertId = insert_impl.InsertId(I, options.auto);
 
         /// Connection given by name at runtime like `User.on("main_replica")`
         pub const Bound = struct {
@@ -134,6 +143,19 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime opti
 
                 return self.conn.exists(self.model, json);
             }
+
+            /// Free the result with `deinit()`
+            pub fn find(self: Bound, conditions: W) ?*T {
+                const query = self.where(conditions).limit(0, 1);
+                defer query.deinit();
+
+                return query.first();
+            }
+
+            /// Returns the id if the model has an `auto` field
+            pub fn insert(self: Bound, values: I) InsertError!InsertId {
+                return insert_impl.insert(T, I, options.columns, options.auto, self.conn, self.model, values);
+            }
         };
 
         const column_names = blk: {
@@ -146,7 +168,7 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime opti
             break :blk result;
         };
 
-        /// Frees an entity from `first()` (generated `T.deinit`)
+        /// Frees an entity from `first()` or `find()` (generated `T.deinit`)
         pub const deinitEntity = entity.deinitEntity(T);
 
         pub fn attach() void {
@@ -187,6 +209,16 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime opti
 
         pub fn exists(conditions: W) bool {
             return bound().exists(conditions);
+        }
+
+        /// Free the result with `deinit()`
+        pub fn find(conditions: W) ?*T {
+            return bound().find(conditions);
+        }
+
+        /// Returns the id if the model has an `auto` field
+        pub fn insert(values: I) InsertError!InsertId {
+            return bound().insert(values);
         }
 
         pub fn on(conn_name: [:0]const u8) Bound {

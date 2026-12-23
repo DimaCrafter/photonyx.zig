@@ -223,6 +223,10 @@ pub const HttpContext = opaque {
             res.setCode(HttpCode.ok);
         }
     }
+
+    pub fn sendJson(self: *HttpContext, code: HttpCode, value: anytype) void {
+        self.send(.{ .code = code, .json = value });
+    }
 };
 
 pub const ResponseStream = struct {
