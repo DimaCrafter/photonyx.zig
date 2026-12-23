@@ -5,7 +5,7 @@ const common = @import("./common.zig");
 const c_str = common.c_str;
 const Shared = common.Shared;
 
-extern "C" fn json_get(obj: *Json, key: c_str) callconv(.c) *Json;
+extern "C" fn json_get(obj: *const Json, key: c_str) callconv(.c) ?*const Json;
 extern "C" fn json_as_str(obj: *const Json) callconv(.c) ?c_str;
 
 extern "C" fn json_new_object() callconv(.c) *Json;
@@ -27,7 +27,7 @@ pub const Json = opaque {
         return json_new_object();
     }
 
-    pub inline fn get(self: *Json, key: c_str) *Json {
+    pub inline fn get(self: *const Json, key: c_str) ?*const Json {
         return json_get(self, key);
     }
 
@@ -190,6 +190,8 @@ pub const Json = opaque {
     pub fn fromOrRef(json_like: anytype) Shared(*Json) {
         if (@TypeOf(json_like) == *Json) {
             return Shared(*Json).fromBorrowed(json_like);
+        } else if (@TypeOf(json_like) == *const Json) {
+            return Shared(*Json).fromBorrowed(@constCast(json_like));
         } else {
             const json = Json.from(json_like);
             return Shared(*Json).fromOwned(json);

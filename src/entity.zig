@@ -10,6 +10,7 @@ const HttpCode = @import("./codes.zig").HttpCode;
 const Json = @import("./json.zig").Json;
 const Session = @import("./session.zig").Session;
 const sse = @import("./sse.zig");
+const locals = @import("./locals.zig");
 
 extern "C" fn http_context_set_response(ctx: *HttpContext, res: *Response) callconv(.c) void;
 extern "C" fn http_context_get_body_ref(ctx: *const HttpContext) callconv(.c) Slice(u8);
@@ -22,6 +23,9 @@ extern "C" fn http_context_get_address(ctx: *HttpContext) callconv(.c) Slice(u8)
 extern "C" fn http_context_get_peer_address(ctx: *HttpContext) callconv(.c) Slice(u8);
 extern "C" fn http_context_get_ip(ctx: *const HttpContext) callconv(.c) CIpAddress;
 extern "C" fn http_context_get_method(ctx: *const HttpContext) callconv(.c) HttpMethod;
+extern "C" fn http_context_local_get(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, status: ?*u8) callconv(.c) ?*anyopaque;
+extern "C" fn http_context_local_set(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, ptr: ?*anyopaque, destroy: ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) bool;
+extern "C" fn http_context_local_remove(ctx: *HttpContext, key: Slice(u8)) callconv(.c) bool;
 extern "C" fn http_context_stream_begin(ctx: *HttpContext) callconv(.c) bool;
 extern "C" fn http_context_stream_write(ctx: *HttpContext, ptr: [*]const u8, size: usize) callconv(.c) bool;
 
@@ -50,6 +54,61 @@ pub const HttpContext = opaque {
         http_context_set_meta_ref(self, created);
 
         return created;
+    }
+
+    /// Frees the meta of the request and detaches it from the context
+    pub fn dropMeta(self: *HttpContext) void {
+        if (http_context_get_meta_ref(self)) |existing| {
+            http_context_set_meta_ref(self, null);
+            existing.deinit();
+        }
+    }
+
+    /// Stores a request-scoped value.
+    /// `T` must be an `extern struct` (or a primitive). A value stored earlier under the same key is destroyed.
+    /// The value is destroyed when the request ends.
+    pub fn setLocal(self: *HttpContext, comptime T: type, value: T) void {
+        const key = comptime locals.keyOf(T);
+        const fingerprint = comptime locals.fingerprintOf(T);
+
+        const destroy = struct {
+            fn call(raw: ?*anyopaque) callconv(.c) void {
+                const typed: *T = @ptrCast(@alignCast(raw.?));
+                if (comptime locals.hasDeinit(T)) {
+                    typed.deinit();
+                }
+
+                common.ra.destroy(typed);
+            }
+        }.call;
+
+        const ptr = common.ra.create(T) catch |err| {
+            // todo: handle out of memory
+            std.debug.print("Out of memory ({})", .{err});
+            std.process.exit(0xFF);
+        };
+        ptr.* = value;
+
+        if (!http_context_local_set(self, Slice(u8).fromNative(key), fingerprint, ptr, destroy)) {
+            common.ra.destroy(ptr);
+            std.debug.panic("The core rejected local `{s}`", .{key});
+        }
+    }
+
+    /// Returns `null` when there is none, or when it was stored by a module that has another layout of the type.
+    /// The pointer is valid until the request end or the next `setLocal` or `removeLocal` for `T`.
+    pub fn local(self: *HttpContext, comptime T: type) ?*T {
+        const key = comptime locals.keyOf(T);
+        const fingerprint = comptime locals.fingerprintOf(T);
+
+        const raw = http_context_local_get(self, Slice(u8).fromNative(key), fingerprint, null) orelse return null;
+        return @ptrCast(@alignCast(raw));
+    }
+
+    /// Destroys the value of `T`. Returns `false` when there was none.
+    pub fn removeLocal(self: *HttpContext, comptime T: type) bool {
+        const key = comptime locals.keyOf(T);
+        return http_context_local_remove(self, Slice(u8).fromNative(key));
     }
 
     pub inline fn body(self: *const HttpContext) []const u8 {

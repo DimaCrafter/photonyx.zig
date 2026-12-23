@@ -22,8 +22,7 @@ pub const Router = opaque {
     pub inline fn register(self: *Router, pattern: c_str, action: ActionHandler) void {
         const handler = struct {
             fn call(ctx: *HttpContext) callconv(.c) ?*Response {
-                const meta = ctx.meta();
-                defer meta.deinit();
+                defer ctx.dropMeta();
 
                 action(ctx) catch |err| {
                     if (err == error.ValidationError or err == error.ClientGone) {
