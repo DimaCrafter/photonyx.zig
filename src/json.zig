@@ -35,6 +35,71 @@ extern "C" fn json_new_bool(value: bool) callconv(.c) *Json;
 extern "C" fn json_new_str(value: c_str) callconv(.c) *Json;
 extern "C" fn json_drop(value: *Json) callconv(.c) void;
 
+/// Leaves only the listed fields in zero-copy shell when `value` is converted to JSON.
+/// `value can be a struct, pointer, slice, array or optional of it.
+/// Ex.: `pick(user, .{ .id, .name })`
+pub fn pick(value: anytype, comptime fields: anytype) Pick(@TypeOf(value), fields) {
+    return .{ .value = value };
+}
+
+fn Pick(comptime T: type, comptime fields: anytype) type {
+    const Target = PickTarget(T);
+    for (fields) |field| {
+        if (!@hasField(Target, @tagName(field))) {
+            @compileError("No field '" ++ @tagName(field) ++ "' in '" ++ @typeName(Target) ++ "'");
+        }
+    }
+
+    return struct {
+        pub const photonyx_pick = {};
+        value: T,
+
+        fn intoJson(self: @This()) *Json {
+            return convert(self.value);
+        }
+
+        fn convert(value: anytype) *Json {
+            switch (@typeInfo(@TypeOf(value))) {
+                .optional => {
+                    return if (value) |inner| convert(inner) else Json.initNull();
+                },
+                .pointer => |ptr| {
+                    if (ptr.size == .one) return convert(value.*);
+                },
+                .@"struct" => {
+                    const obj = Json.initObject();
+                    inline for (fields) |field| {
+                        _ = obj.set(@tagName(field), Json.from(@field(value, @tagName(field))));
+                    }
+
+                    return obj;
+                },
+                else => {},
+            }
+
+            const list = Json.initArray();
+            for (value) |item| {
+                _ = list.push(convert(item));
+            }
+
+            return list;
+        }
+    };
+}
+
+fn PickTarget(comptime T: type) type {
+    return switch (@typeInfo(T)) {
+        .@"struct" => T,
+        .optional => |optional| PickTarget(optional.child),
+        .array => |array| PickTarget(array.child),
+        .pointer => |ptr| switch (ptr.size) {
+            .one, .slice => PickTarget(ptr.child),
+            else => @compileError("Unable to pick fields of '" ++ @typeName(T) ++ "'"),
+        },
+        else => @compileError("Unable to pick fields of '" ++ @typeName(T) ++ "'"),
+    };
+}
+
 pub const Json = opaque {
     pub inline fn initObject() *Json {
         return json_new_object();
@@ -175,7 +240,9 @@ pub const Json = opaque {
                 return initNumber(@as(f64, @floatCast(value)));
             },
             .@"struct" => |struct_meta| {
-                if (struct_meta.is_tuple) {
+                if (@hasDecl(T, "photonyx_pick")) {
+                    return value.intoJson();
+                } else if (struct_meta.is_tuple) {
                     var list = initArray();
                     inline for (struct_meta.field_names) |field_name| {
                         _ = list.push(from(@field(value, field_name)));

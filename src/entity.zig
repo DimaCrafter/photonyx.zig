@@ -11,11 +11,10 @@ const Json = @import("./json.zig").Json;
 const Session = @import("./session.zig").Session;
 const sse = @import("./sse.zig");
 const locals = @import("./locals.zig");
+const owned = @import("./owned.zig");
 
 extern "C" fn http_context_set_response(ctx: *HttpContext, res: *Response) callconv(.c) void;
 extern "C" fn http_context_get_body_ref(ctx: *const HttpContext) callconv(.c) Slice(u8);
-extern "C" fn http_context_get_meta_ref(ctx: *const HttpContext) callconv(.c) ?*HttpContextMeta;
-extern "C" fn http_context_set_meta_ref(ctx: *HttpContext, ptr: ?*HttpContextMeta) callconv(.c) void;
 extern "C" fn http_context_get_request(ctx: *HttpContext) callconv(.c) *Request;
 extern "C" fn http_context_get_response(ctx: *HttpContext) callconv(.c) *Response;
 extern "C" fn http_context_get_session(ctx: *HttpContext) callconv(.c) *Session;
@@ -40,29 +39,37 @@ const CIpAddress = extern struct {
 };
 
 pub const HttpContext = opaque {
-    pub fn meta(self: *HttpContext) *HttpContextMeta {
-        if (http_context_get_meta_ref(self)) |existing| {
-            return existing;
+    /// Calls `value.deinit()` when the request ends and returns `value`; `null` is passed through.
+    /// Values are freed in reverse order. Do not call `deinit` yourself after that.
+    pub fn own(self: *HttpContext, value: anytype) @TypeOf(value) {
+        if (@typeInfo(@TypeOf(value)) == .optional) {
+            return if (value) |inner| self.own(inner) else null;
         }
 
-        const created = common.ra.create(HttpContextMeta) catch |err| {
-            // todo: report out of memory and exit
-            std.debug.print("Out of memory ({})", .{err});
-            std.process.exit(0xFF);
-        };
-
-        created.* = HttpContextMeta{};
-        http_context_set_meta_ref(self, created);
-
-        return created;
+        const destroy = comptime owned.destroyFn(@TypeOf(value));
+        self.ownRaw(value, destroy);
+        return value;
     }
 
-    /// Frees the meta of the request and detaches it from the context
-    pub fn dropMeta(self: *HttpContext) void {
-        if (http_context_get_meta_ref(self)) |existing| {
-            http_context_set_meta_ref(self, null);
-            existing.deinit();
+    /// Like `own`, but with a custom function
+    pub fn ownRaw(self: *HttpContext, ptr: *anyopaque, destroy: owned.Destroy) void {
+        self.ownedList().push(ptr, destroy) catch |err| oom(err);
+    }
+
+    fn ownedList(self: *HttpContext) *owned.OwnedList {
+        const key = Slice(u8).fromNative(owned.OwnedList.key);
+        const fingerprint = owned.OwnedList.fingerprint;
+
+        if (http_context_local_get(self, key, fingerprint, null)) |raw| {
+            return @ptrCast(@alignCast(raw));
         }
+
+        const list = owned.OwnedList.create() catch |err| oom(err);
+        if (!http_context_local_set(self, key, fingerprint, list, owned.OwnedList.destroyAll)) {
+            @panic("The core rejected the list of owned values");
+        }
+
+        return list;
     }
 
     /// Stores a request-scoped value.
@@ -83,11 +90,7 @@ pub const HttpContext = opaque {
             }
         }.call;
 
-        const ptr = common.ra.create(T) catch |err| {
-            // todo: handle out of memory
-            std.debug.print("Out of memory ({})", .{err});
-            std.process.exit(0xFF);
-        };
+        const ptr = common.ra.create(T) catch |err| oom(err);
         ptr.* = value;
 
         if (!http_context_local_set(self, Slice(u8).fromNative(key), fingerprint, ptr, destroy)) {
@@ -128,7 +131,7 @@ pub const HttpContext = opaque {
                 return error.ValidationError;
             },
             .ok => |parsed| {
-                self.meta().parsed_body_arena = parsed.arena;
+                self.ownRaw(parsed.arena, destroyParsedArena);
 
                 return parsed.value;
             },
@@ -269,20 +272,19 @@ pub const SseStream = struct {
     }
 };
 
-const HttpContextMeta = struct {
-    parsed_body_arena: ?*std.heap.ArenaAllocator = null,
+fn oom(err: anyerror) noreturn {
+    // todo: handle out of memory
+    std.debug.print("Out of memory ({})", .{err});
+    std.process.exit(0xFF);
+}
 
-    pub fn deinit(self: *HttpContextMeta) void {
-        // ref: json.Parsed(T)
-        if (self.parsed_body_arena) |arena| {
-            const allocator = arena.child_allocator;
-            arena.deinit();
-            allocator.destroy(arena);
-        }
-
-        common.ra.destroy(self);
-    }
-};
+fn destroyParsedArena(raw: *anyopaque) callconv(.c) void {
+    // ref: json.Parsed(T)
+    const arena: *std.heap.ArenaAllocator = @ptrCast(@alignCast(raw));
+    const allocator = arena.child_allocator;
+    arena.deinit();
+    allocator.destroy(arena);
+}
 
 const OptionalSlice = extern struct { ptr: ?[*]const u8, len: usize };
 

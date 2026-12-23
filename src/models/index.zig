@@ -115,19 +115,16 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
             conn: *DatabaseConnection,
             model: *ModelHandle,
 
-            pub fn where(self: Bound, conditions: W) Query(T, W) {
-                return Query(T, W).init(self.conn, self.model, conditionsJson).where(conditions);
+            fn query(self: Bound) Query(T, W, F) {
+                return Query(T, W, F).init(self.conn, self.model, conditionsJson, &column_names);
             }
 
-            pub fn select(self: Bound, fields: []const F) Query(T, W) {
-                const query = Query(T, W).init(self.conn, self.model, conditionsJson);
+            pub fn where(self: Bound, conditions: W) Query(T, W, F) {
+                return self.query().where(conditions);
+            }
 
-                var names: [options.columns.len][]const u8 = undefined;
-                for (fields, 0..) |field, i| {
-                    names[i] = column_names[@backingInt(field)];
-                }
-
-                return query.selectColumns(names[0..fields.len]);
+            pub fn select(self: Bound, fields: []const F) Query(T, W, F) {
+                return self.query().select(fields);
             }
 
             pub fn count(self: Bound, conditions: W) u32 {
@@ -146,10 +143,10 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
 
             /// Free the result with `deinit()`
             pub fn find(self: Bound, conditions: W) ?*T {
-                const query = self.where(conditions).limit(0, 1);
-                defer query.deinit();
+                const limited = self.where(conditions).limit(0, 1);
+                defer limited.deinit();
 
-                return query.first();
+                return limited.first();
             }
 
             /// Returns the id if the model has an `auto` field
@@ -195,11 +192,11 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
             std.process.exit(0xFE);
         }
 
-        pub fn where(conditions: W) Query(T, W) {
+        pub fn where(conditions: W) Query(T, W, F) {
             return bound().where(conditions);
         }
 
-        pub fn select(fields: []const F) Query(T, W) {
+        pub fn select(fields: []const F) Query(T, W, F) {
             return bound().select(fields);
         }
 

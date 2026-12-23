@@ -19,8 +19,6 @@ extern "C" fn router_register_method(router: *Router, method: HttpMethod, patter
 fn wrapAction(comptime action: ActionHandler) ActionHandlerC {
     return struct {
         fn call(ctx: *HttpContext) callconv(.c) ?*Response {
-            defer ctx.dropMeta();
-
             action(ctx) catch |err| {
                 if (err == error.ValidationError or err == error.ClientGone) {
                     return null;

@@ -3,6 +3,7 @@ const std = @import("std");
 pub const ra = @import("./common.zig").ra;
 pub const HttpCode = @import("./codes.zig").HttpCode;
 pub const Json = @import("./json.zig").Json;
+pub const pick = @import("./json.zig").pick;
 
 const entity = @import("./entity.zig");
 pub const HttpContext = entity.HttpContext;
