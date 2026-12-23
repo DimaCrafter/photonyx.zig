@@ -3,6 +3,7 @@ const Json = @import("./json.zig").Json;
 
 extern "C" fn session_get_data(session: *Session) callconv(.c) *Json;
 extern "C" fn session_get_value(session: *const Session, key: c_str) callconv(.c) ?*const Json;
+extern "C" fn session_destroy(session: *Session) callconv(.c) void;
 extern "C" fn session_is_none(session: *const Session) callconv(.c) bool;
 
 pub const Session = opaque {
@@ -13,6 +14,10 @@ pub const Session = opaque {
     pub inline fn set(self: *Session, key: c_str, value: anytype) void {
         var value_json = Json.fromOrRef(value);
         _ = session_get_data(self).set(key, value_json.move());
+    }
+
+    pub inline fn destroy(self: *Session) void {
+        session_destroy(self);
     }
 
     pub inline fn isNone(self: *const Session) bool {
