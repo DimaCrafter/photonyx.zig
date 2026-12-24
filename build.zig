@@ -128,6 +128,35 @@ pub fn addRoutes(b: *std.Build, options: RoutesOptions) *std.Build.Step {
     return &gen.step;
 }
 
+pub const LintOptions = struct {
+    /// Directories with the module sources, relative to `build.zig`
+    paths: []const []const u8 = &.{"src"},
+};
+
+/// Adds the `lint` step: finds queries and records that are not freed or are freed twice
+///
+///     _ = @import("photonyx").addLint(b, .{});
+pub fn addLint(b: *std.Build, options: LintOptions) *std.Build.Step {
+    const leaks = b.addExecutable(.{
+        .name = "photonyx-leaks",
+        .root_module = b.createModule(.{
+            .root_source_file = b.dependencyFromBuildZig(@This(), .{}).path("tools/leaks.zig"),
+            .target = b.graph.host,
+            .optimize = .debug,
+        }),
+    });
+
+    const run = b.addRunArtifact(leaks);
+    // Sources are not inputs of the step, so it can not be cached
+    run.has_side_effects = true;
+    run.setCwd(b.path("."));
+    run.addArgs(options.paths);
+
+    const step = b.step("lint", "Find database queries and records that are not freed");
+    step.dependOn(&run.step);
+    return step;
+}
+
 fn onyxPath(b: *std.Build) []const u8 {
     if (b.available_options_map.contains("onyx")) {
         const value = b.user_input_options.get("onyx") orelse return "onyx";
