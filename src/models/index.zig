@@ -13,6 +13,8 @@ const insert_impl = @import("insert.zig");
 pub const InsertError = insert_impl.InsertError;
 
 const common = @import("../common.zig");
+const diag = @import("../diag.zig");
+const Error = @import("../error.zig").Error;
 const c_str = common.c_str;
 
 const datetime = @import("../datetime.zig");
@@ -155,6 +157,8 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
             }
         };
 
+        const title = "`" ++ options.db ++ "." ++ options.model ++ "`";
+
         const column_names = blk: {
             var names: [options.columns.len][]const u8 = undefined;
             for (options.columns, 0..) |column, i| {
@@ -176,7 +180,7 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
             };
 
             default_conn = DatabaseConnection.find(options.db) orelse {
-                std.log.err("Model " ++ options.model ++ " is bound to missing connection '" ++ options.db ++ "'", .{});
+                diag.err("Attach model " ++ title, Error.init(common.ra, "database `{s}` is not connected", .{options.db}));
                 std.process.exit(0xFE);
             };
         }
@@ -188,7 +192,7 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
                 }
             }
 
-            std.log.err("Model " ++ options.model ++ " was used before provide_models", .{});
+            diag.err("Use model " ++ title, Error.init(common.ra, "it is not attached before `provide_models`", .{}));
             std.process.exit(0xFE);
         }
 
@@ -221,7 +225,7 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
         pub fn on(conn_name: [:0]const u8) Bound {
             const model = bound().model;
             const conn = DatabaseConnection.find(conn_name) orelse {
-                std.log.err("Model " ++ options.model ++ ": connection '{s}' not found", .{conn_name});
+                diag.err("Use model " ++ title, Error.init(common.ra, "database `{s}` is not connected", .{conn_name}));
                 std.process.exit(0xFE);
             };
 

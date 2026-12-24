@@ -3,8 +3,7 @@ const std = @import("std");
 const common = @import("./common.zig");
 const c_str = common.c_str;
 
-const Json = @import("./json.zig").Json;
-const HttpCode = @import("./codes.zig").HttpCode;
+const diag = @import("./diag.zig");
 
 const entity = @import("./entity.zig");
 const HttpContext = entity.HttpContext;
@@ -16,19 +15,29 @@ const ActionHandlerC = *const fn (*HttpContext) callconv(.c) ?*Response;
 extern "C" fn router_register(router: *Router, pattern: c_str, action: ActionHandlerC) callconv(.c) void;
 extern "C" fn router_register_method(router: *Router, method: HttpMethod, pattern: c_str, action: ActionHandlerC) callconv(.c) void;
 
+fn answerFailure(ctx: *HttpContext, err: anyerror, link: ?[]const u8) void {
+    // Already logged by `ctx.fail`
+    if (err == error.Reported) {
+        return;
+    }
+
+    const state = ctx.responseState();
+    if (state == .failed or state == .client_gone) {
+        return;
+    }
+
+    const failure = diag.toError(err);
+    diag.requestErr(ctx, "", if (link) |text| failure.context(text) else failure);
+
+    if (ctx.canRespond()) {
+        ctx.sendInternalError();
+    }
+}
+
 fn wrapAction(comptime action: ActionHandler) ActionHandlerC {
     return struct {
         fn call(ctx: *HttpContext) callconv(.c) ?*Response {
-            action(ctx) catch |err| {
-                if (err == error.ValidationError or err == error.ClientGone) {
-                    return null;
-                }
-
-                ctx.send(.{
-                    .code = HttpCode.internal_server_error,
-                    .json = .{ .type = "InternalError" },
-                });
-            };
+            action(ctx) catch |err| answerFailure(ctx, err, null);
 
             return null;
         }
@@ -68,13 +77,7 @@ pub const Router = opaque {
         const handler = struct {
             fn call(ctx: *HttpContext) callconv(.c) MiddlewareResult {
                 return middleware(ctx) catch |err| {
-                    if (err != error.ValidationError) {
-                        ctx.send(.{
-                            .code = HttpCode.internal_server_error,
-                            .json = .{ .type = "InternalError" },
-                        });
-                    }
-
+                    answerFailure(ctx, err, "middleware");
                     return .stop;
                 };
             }

@@ -14,6 +14,7 @@ extern "C" fn json_len(value: *const Json) callconv(.c) usize;
 extern "C" fn json_clone(value: *const Json) callconv(.c) *Json;
 extern "C" fn json_as_str(obj: *const Json) callconv(.c) ?c_str;
 extern "C" fn json_as_str_ref(obj: *const Json, len: *usize) callconv(.c) ?[*]const u8;
+extern "C" fn json_kind(obj: *const Json) callconv(.c) Json.Kind;
 extern "C" fn json_is_null(obj: *const Json) callconv(.c) bool;
 extern "C" fn json_as_bool(obj: *const Json, out: *bool) callconv(.c) bool;
 extern "C" fn json_as_f64(obj: *const Json, out: *f64) callconv(.c) bool;
@@ -101,6 +102,12 @@ fn PickTarget(comptime T: type) type {
 }
 
 pub const Json = opaque {
+    pub const Kind = enum(u8) { null, bool, number, string, array, object };
+
+    pub inline fn kind(self: *const Json) Kind {
+        return json_kind(self);
+    }
+
     pub inline fn initObject() *Json {
         return json_new_object();
     }

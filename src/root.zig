@@ -1,6 +1,7 @@
 const std = @import("std");
 
-pub const ra = @import("./common.zig").ra;
+const common = @import("./common.zig");
+pub const ra = common.ra;
 pub const HttpCode = @import("./codes.zig").HttpCode;
 pub const Json = @import("./json.zig").Json;
 pub const pick = @import("./json.zig").pick;
@@ -25,6 +26,26 @@ pub const validator = @import("./validator/index.zig");
 pub const meta = @import("./meta.zig");
 pub const models = @import("./models/index.zig");
 
+const errors = @import("./error.zig");
+pub const Error = errors.Error;
+
+const diag = @import("./diag.zig");
+
+pub const log = struct {
+    pub const debug = diag.debug;
+    pub const info = diag.info;
+    pub const ok = diag.ok;
+    pub const warn = diag.warn;
+    pub const err = diag.err;
+};
+
+pub fn err(comptime format: []const u8, args: anytype) Error {
+    return .init(ra, format, args);
+}
+
+/// Sends `std.log` to the Photonyx log: `pub const std_options = p.std_options;` in the root file
+pub const std_options: std.Options = .{ .logFn = diag.stdLog };
+
 const _config = @import("./config.zig");
 // Using `undefined` is safe here because `init_module` is the module's entrypoint
 pub var config: *const _config.Config = undefined;
@@ -35,7 +56,8 @@ pub fn io() std.Io {
     return threaded.io();
 }
 
-export fn init_module() void {
+export fn init_module(name: common.Slice(u8)) void {
+    diag.setModule(name);
     config = _config.Config.borrow();
     threaded = std.Io.Threaded.init(ra, .{});
 }

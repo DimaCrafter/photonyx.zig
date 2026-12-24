@@ -12,6 +12,9 @@ const Session = @import("./session.zig").Session;
 const sse = @import("./sse.zig");
 const locals = @import("./locals.zig");
 const owned = @import("./owned.zig");
+const diag = @import("./diag.zig");
+const Error = @import("./error.zig").Error;
+const oom = diag.oom;
 
 extern "C" fn http_context_set_response(ctx: *HttpContext, res: *Response) callconv(.c) void;
 extern "C" fn http_context_get_body_ref(ctx: *const HttpContext) callconv(.c) Slice(u8);
@@ -26,10 +29,19 @@ extern "C" fn http_context_get_param(ctx: *const HttpContext, name: Slice(u8)) c
 extern "C" fn http_context_local_get(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, status: ?*u8) callconv(.c) ?*anyopaque;
 extern "C" fn http_context_local_set(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, ptr: ?*anyopaque, destroy: ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) bool;
 extern "C" fn http_context_local_remove(ctx: *HttpContext, key: Slice(u8)) callconv(.c) bool;
+extern "C" fn http_context_get_response_state(ctx: *const HttpContext) callconv(.c) ResponseState;
 extern "C" fn http_context_stream_begin(ctx: *HttpContext) callconv(.c) bool;
 extern "C" fn http_context_stream_write(ctx: *HttpContext, ptr: [*]const u8, size: usize) callconv(.c) bool;
 
 pub const HttpMethod = enum(u8) { GET, POST, OPTIONS, PUT, PATCH, DELETE };
+
+pub const ResponseState = enum(u8) {
+    pending,
+    /// Any code below 400, started streams included
+    sent,
+    failed,
+    client_gone,
+};
 
 const CIpAddress = extern struct {
     /// 4 or 6
@@ -201,12 +213,26 @@ pub const HttpContext = opaque {
         return .{ .stream = try self.beginStream(HttpCode.ok) };
     }
 
+    /// The first answer is final: later calls are ignored and logged.
     /// - response.code: `HttpCode`
     /// - response.json: `*Json` or `anytype`
     /// - response.bytes: `[]const u8`, copied
     /// - response.raw: `[]const u8`, must be allocated with `p.ra`, Photonyx takes ownership
     pub fn send(self: *HttpContext, response: anytype) void {
         const S = @TypeOf(response);
+
+        if (!self.canRespond()) {
+            if (self.responseState() != .client_gone) {
+                self.logIgnored(response);
+            }
+
+            if (@hasField(S, "raw")) {
+                common.ra.free(@as([]const u8, @field(response, "raw")));
+            }
+
+            return;
+        }
+
         const res = http_context_get_response(self);
 
         if (@hasField(S, "json")) {
@@ -233,6 +259,68 @@ pub const HttpContext = opaque {
         } else {
             res.setCode(HttpCode.ok);
         }
+    }
+
+    /// Logs `failure` (`p.Error`, which is freed here, or a Zig error) and answers 500 without the reason
+    /// if there was no answer yet.
+    /// `headline` is the action that failed. Return the result from the handler: `return ctx.fail(...)`.
+    pub fn fail(self: *HttpContext, headline: []const u8, failure: anytype) error{Reported} {
+        diag.requestErr(self, headline, failure);
+        if (self.canRespond()) {
+            self.sendInternalError();
+        }
+
+        return error.Reported;
+    }
+
+    /// `false` when an answer is already sent, a stream is started or the client is gone.
+    /// A gone client is noticed only when writing to a stream.
+    pub inline fn canRespond(self: *const HttpContext) bool {
+        return self.responseState() == .pending;
+    }
+
+    pub inline fn responseState(self: *const HttpContext) ResponseState {
+        return http_context_get_response_state(self);
+    }
+
+    pub fn sendInternalError(self: *HttpContext) void {
+        self.send(.{
+            .code = HttpCode.internal_server_error,
+            .json = .{ .type = "InternalError" },
+        });
+    }
+
+    fn logIgnored(self: *HttpContext, response: anytype) void {
+        const S = @TypeOf(response);
+        const code: HttpCode = if (@hasField(S, "code")) @field(response, "code") else .ok;
+        const failure = Error.init(common.ra, "the request is already answered", .{});
+
+        if (@hasField(S, "json")) {
+            const json = Json.fromOrRef(@field(response, "json"));
+            defer json.deinit();
+
+            const msg = json.borrow().dump();
+            defer common.strDeinit(msg);
+
+            return self.logIgnoredBody(failure, code, msg[0..std.mem.len(msg)]);
+        }
+
+        if (@hasField(S, "raw")) {
+            return self.logIgnoredBody(failure, code, @field(response, "raw"));
+        }
+
+        self.logIgnoredBody(failure, code, if (@hasField(S, "bytes")) @field(response, "bytes") else "");
+    }
+
+    fn logIgnoredBody(self: *HttpContext, failure: Error, code: HttpCode, body_text: []const u8) void {
+        const limit = 1024;
+        const shown = body_text[0..@min(body_text.len, limit)];
+        const rest = if (body_text.len > limit) "..." else "";
+
+        const line = std.fmt.allocPrint(common.ra, "ignored response: {d} {s}{s}", .{ @backingInt(code), shown, rest }) catch |err| oom(err);
+        defer common.ra.free(line);
+
+        diag.requestErr(self, "Send response", failure.detail(line));
     }
 
     pub fn sendJson(self: *HttpContext, code: HttpCode, value: anytype) void {
@@ -271,12 +359,6 @@ pub const SseStream = struct {
         try self.stream.write(out.items);
     }
 };
-
-fn oom(err: anyerror) noreturn {
-    // todo: handle out of memory
-    std.debug.print("Out of memory ({})", .{err});
-    std.process.exit(0xFF);
-}
 
 fn destroyParsedArena(raw: *anyopaque) callconv(.c) void {
     // ref: json.Parsed(T)
