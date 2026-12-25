@@ -7,7 +7,7 @@ const Slice = common.Slice;
 
 const errors = @import("error.zig");
 pub const ValidationError = errors.ValidationError;
-pub const ValidationResult = errors.ValidationResult;
+const reader = @import("../reader.zig");
 
 pub fn Range(comptime T: type, min: T, max: T) type {
     if (min > max) {
@@ -16,6 +16,9 @@ pub fn Range(comptime T: type, min: T, max: T) type {
     }
 
     return struct {
+        pub const Raw = T;
+        pub const problem = reader.rangeProblem(T, min, max);
+
         value: T,
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
             const value = try std.json.innerParse(T, allocator, source, options);
@@ -32,6 +35,9 @@ extern "C" fn validation_check_email(input: Slice(u8)) callconv(.c) bool;
 
 pub const Email = struct {
     const T = []const u8;
+    pub const Raw = T;
+    pub const problem = .{ .type = "InvalidEmail", .message = "expected an email address" };
+
     value: T,
 
     pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
@@ -56,6 +62,9 @@ pub fn String(min: usize, max: usize) type {
     }
 
     return struct {
+        pub const Raw = T;
+        pub const problem = lengthProblem(min, max);
+
         value: T,
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
             const value = try std.json.innerParse(T, allocator, source, options);
@@ -68,24 +77,30 @@ pub fn String(min: usize, max: usize) type {
     };
 }
 
-pub fn parseJson(comptime T: type, raw: []const u8) ValidationResult(std.json.Parsed(T)) {
-    var scanner_diag = std.json.Diagnostics{};
-    var scanner = std.json.Scanner.initCompleteInput(common.ra, raw);
-    scanner.enableDiagnostics(&scanner_diag);
-    defer scanner.deinit();
-
-    const parsed = std.json.parseFromTokenSource(T, common.ra, &scanner, .{}) catch |err| {
-        // todo: add failed path diagnostics when available
-        if (std.fmt.allocPrintSentinel(common.ra, "Failed to parse JSON: {} at {}:{}", .{ err, scanner_diag.getLine(), scanner_diag.getColumn() }, 0)) |message| {
-            // string will be copied in ValidationError.init
-            // todo? owning in zig to allow passing values without copying?
-            defer common.ra.free(message);
-
-            return .{ .err = ValidationError.init(message) };
-        } else |_| {
-            return .{ .err = ValidationError.init("Failed to parse JSON") };
-        }
+/// A missing limit is left out of the response
+fn lengthProblem(comptime min: usize, comptime max: usize) LengthProblem(min, max) {
+    const expected = "expected a string of ";
+    if (max == 0) return .{
+        .message = std.fmt.comptimePrint(expected ++ "at least {d} bytes", .{min}),
+        .minLength = min,
+    };
+    if (min == 0) return .{
+        .message = std.fmt.comptimePrint(expected ++ "at most {d} bytes", .{max}),
+        .maxLength = max,
     };
 
-    return .{ .ok = parsed };
+    return .{
+        .message = if (min == max)
+            std.fmt.comptimePrint(expected ++ "exactly {d} bytes", .{min})
+        else
+            std.fmt.comptimePrint(expected ++ "{d} to {d} bytes", .{ min, max }),
+        .minLength = min,
+        .maxLength = max,
+    };
+}
+
+fn LengthProblem(comptime min: usize, comptime max: usize) type {
+    if (max == 0) return struct { type: []const u8 = "InvalidLength", message: []const u8, minLength: usize };
+    if (min == 0) return struct { type: []const u8 = "InvalidLength", message: []const u8, maxLength: usize };
+    return struct { type: []const u8 = "InvalidLength", message: []const u8, minLength: usize, maxLength: usize };
 }

@@ -25,10 +25,3 @@ pub const ValidationError = opaque {
         validation_error_drop(self);
     }
 };
-
-pub fn ValidationResult(comptime T: type) type {
-    return union(enum) {
-        err: *ValidationError,
-        ok: T,
-    };
-}

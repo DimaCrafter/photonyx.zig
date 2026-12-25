@@ -78,7 +78,7 @@ pub const Router = opaque {
             fn call(ctx: *HttpContext) callconv(.c) MiddlewareResult {
                 return middleware(ctx) catch |err| {
                     answerFailure(ctx, err, "middleware");
-                    return .stop;
+                    return .skip_rest;
                 };
             }
         };
@@ -88,8 +88,9 @@ pub const Router = opaque {
 };
 
 pub const MiddlewareResult = enum(u8) {
-    /// Continue execution of middleware chain
+    /// Continue the middleware chain, which ends anyway if there is an responce
     next,
-    /// Stop execution of middleware chain and call the action handler
-    stop,
+    /// Skip the remaining middlewares of the group, the request itself goes on.
+    /// Use `ctx.reject` to deny it.
+    skip_rest,
 };

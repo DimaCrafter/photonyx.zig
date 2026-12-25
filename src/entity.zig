@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const validator = @import("./validator/index.zig");
+const Reader = @import("./reader.zig").Reader;
 
 const common = @import("./common.zig");
 const c_str = common.c_str;
@@ -162,22 +162,26 @@ pub const HttpContext = opaque {
     }
 
     pub fn validate(self: *HttpContext, comptime T: type) !T {
-        const raw = self.body();
+        const arena = common.ra.create(std.heap.ArenaAllocator) catch |err| oom(err);
+        arena.* = .init(common.ra);
 
-        switch (validator.parseJson(T, raw)) {
-            .err => |err| {
-                const json = err.intoJson();
-                defer json.deinit();
+        var reader: Reader = .init(arena.allocator(), self.body(), .{
+            .ignore_unknown_fields = false,
+            .strict_types = false,
+        });
+        const value = reader.parse(T) catch {
+            defer destroyArena(arena);
 
-                self.send(.{ .code = HttpCode.bad_request, .json = json });
-                return error.ValidationError;
-            },
-            .ok => |parsed| {
-                self.ownRaw(parsed.arena, destroyParsedArena);
+            if (self.canRespond()) {
+                http_context_get_response(self).headers().setDefault("content-type", "application/json");
+            }
 
-                return parsed.value;
-            },
-        }
+            self.send(.{ .code = HttpCode.bad_request, .bytes = validationResponse(&reader) });
+            return error.ValidationError;
+        };
+
+        self.ownRaw(arena, destroyArena);
+        return value;
     }
 
     pub inline fn header(self: *HttpContext, name: []const u8) ?[]const u8 {
@@ -300,6 +304,19 @@ pub const HttpContext = opaque {
         return error.Reported;
     }
 
+    /// Answers with the standard error body and logs nothing: `problem` is a struct with `type`, `message`,
+    /// optional `errors` and any other fields for the client.
+    /// Return the result from the handler or middleware: `return ctx.reject(...)`.
+    pub fn reject(self: *HttpContext, code: HttpCode, problem: anytype) error{Reported} {
+        comptime checkProblem(@TypeOf(problem), &.{ "type", "message" });
+        if (@hasField(@TypeOf(problem), "errors")) {
+            comptime checkProblems(@TypeOf(problem.errors));
+        }
+
+        self.send(.{ .code = code, .json = problem });
+        return error.Reported;
+    }
+
     /// `false` when an answer is already sent, a stream is started or the client is gone.
     /// A gone client is noticed only when writing to a stream.
     pub inline fn canRespond(self: *const HttpContext) bool {
@@ -313,7 +330,7 @@ pub const HttpContext = opaque {
     pub fn sendInternalError(self: *HttpContext) void {
         self.send(.{
             .code = HttpCode.internal_server_error,
-            .json = .{ .type = "InternalError" },
+            .json = .{ .type = "InternalError", .message = "Internal server error" },
         });
     }
 
@@ -384,8 +401,52 @@ pub const SseStream = struct {
     }
 };
 
-fn destroyParsedArena(raw: *anyopaque) callconv(.c) void {
-    // ref: json.Parsed(T)
+fn checkProblem(comptime T: type, comptime required: []const []const u8) void {
+    if (@typeInfo(T) != .@"struct") {
+        @compileError("Expected a struct with the error description, got '" ++ @typeName(T) ++ "'");
+    }
+
+    for (required) |name| {
+        if (!@hasField(T, name)) {
+            @compileError("The error description must have the field `" ++ name ++ "`");
+        }
+    }
+}
+
+fn checkProblems(comptime T: type) void {
+    switch (@typeInfo(T)) {
+        .pointer => |ptr| if (ptr.size == .one) return checkProblems(ptr.child) else return checkProblem(ptr.child, item_fields),
+        .array => |array| return checkProblem(array.child, item_fields),
+        .@"struct" => |info| if (info.is_tuple) {
+            for (info.field_types) |Item| checkProblem(Item, item_fields);
+            return;
+        },
+        else => {},
+    }
+
+    @compileError("`errors` must be a list, got '" ++ @typeName(T) ++ "'");
+}
+
+const item_fields: []const []const u8 = &.{ "type", "path", "message" };
+
+fn validationResponse(reader: *const Reader) []const u8 {
+    var out: std.Io.Writer.Allocating = .init(reader.arena);
+    writeValidationResponse(&out.writer, reader.problems.items) catch |err| oom(err);
+    return out.written();
+}
+
+fn writeValidationResponse(writer: *std.Io.Writer, problems: []const Reader.Problem) !void {
+    try writer.writeAll(
+        \\{"type":"ValidationError","message":"Invalid request body","errors":[
+    );
+    for (problems, 0..) |problem, i| {
+        if (i != 0) try writer.writeByte(',');
+        try writer.writeAll(problem.json);
+    }
+    try writer.writeAll("]}");
+}
+
+fn destroyArena(raw: *anyopaque) callconv(.c) void {
     const arena: *std.heap.ArenaAllocator = @ptrCast(@alignCast(raw));
     const allocator = arena.child_allocator;
     arena.deinit();
