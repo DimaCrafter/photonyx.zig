@@ -3,16 +3,12 @@ const Type = std.builtin.Type;
 
 const common = @import("./common.zig");
 const c_str = common.c_str;
-const Shared = common.Shared;
-const DateTime = @import("./datetime.zig").DateTime;
-
-extern "C" fn datetime_to_iso(value: *const DateTime) callconv(.c) c_str;
+const Str = @import("./string.zig").Str;
 
 extern "C" fn json_get(obj: *const Json, key: c_str) callconv(.c) ?*const Json;
 extern "C" fn json_at(value: *const Json, index: usize) callconv(.c) ?*const Json;
 extern "C" fn json_len(value: *const Json) callconv(.c) usize;
 extern "C" fn json_clone(value: *const Json) callconv(.c) *Json;
-extern "C" fn json_as_str(obj: *const Json) callconv(.c) ?c_str;
 extern "C" fn json_as_str_ref(obj: *const Json, len: *usize) callconv(.c) ?[*]const u8;
 extern "C" fn json_kind(obj: *const Json) callconv(.c) Json.Kind;
 extern "C" fn json_is_null(obj: *const Json) callconv(.c) bool;
@@ -33,7 +29,7 @@ extern "C" fn json_new_null() callconv(.c) *Json;
 extern "C" fn json_new_number(value: f64) callconv(.c) *Json;
 extern "C" fn json_new_integer(positive: bool, magnitude: u64) callconv(.c) *Json;
 extern "C" fn json_new_bool(value: bool) callconv(.c) *Json;
-extern "C" fn json_new_str(value: c_str) callconv(.c) *Json;
+extern "C" fn json_new_str(value: Str) callconv(.c) *Json;
 extern "C" fn json_drop(value: *Json) callconv(.c) void;
 
 /// Leaves only the listed fields in zero-copy shell when `value` is converted to JSON.
@@ -52,10 +48,9 @@ fn Pick(comptime T: type, comptime fields: anytype) type {
     }
 
     return struct {
-        pub const photonyx_pick = {};
         value: T,
 
-        fn intoJson(self: @This()) *Json {
+        pub fn intoJson(self: @This()) *Json {
             return convert(self.value);
         }
 
@@ -126,8 +121,9 @@ pub const Json = opaque {
         return json_len(self);
     }
 
-    pub inline fn asStr(self: *const Json) ?c_str {
-        return json_as_str(self);
+    /// Points into this value and is valid until it is changed or freed
+    pub fn asStr(self: *const Json) ?[]const u8 {
+        return self.as([]const u8) catch null;
     }
 
     pub inline fn asEnum(self: *const Json, comptime E: type) AsError!E {
@@ -220,17 +216,23 @@ pub const Json = opaque {
         return json_new_bool(value);
     }
 
-    pub fn initStr(value: c_str) *Json {
-        return json_new_str(value);
+    /// Copies `value`, see `Str.from` for accepted types
+    pub fn initStr(value: anytype) *Json {
+        return json_new_str(Str.from(value));
     }
 
     pub fn deinit(self: *Json) void {
         return json_drop(self);
     }
 
-    /// Creates new `Json` instance for given structure
+    /// Creates new `Json` instance for given structure.
+    /// A type can define its own conversion: `pub fn intoJson(self) *Json`, the caller owns the result.
     pub fn from(value: anytype) *Json {
         const T = @TypeOf(value);
+        if (comptime hasIntoJson(T)) {
+            return value.intoJson();
+        }
+
         const info = @typeInfo(T);
         switch (info) {
             .bool => {
@@ -247,9 +249,7 @@ pub const Json = opaque {
                 return initNumber(@as(f64, @floatCast(value)));
             },
             .@"struct" => |struct_meta| {
-                if (@hasDecl(T, "photonyx_pick")) {
-                    return value.intoJson();
-                } else if (struct_meta.is_tuple) {
+                if (struct_meta.is_tuple) {
                     var list = initArray();
                     inline for (struct_meta.field_names) |field_name| {
                         _ = list.push(from(@field(value, field_name)));
@@ -279,11 +279,8 @@ pub const Json = opaque {
                             return value;
                         } else if (ptrInfo.child == Json) {
                             return json_clone(value);
-                        } else if (ptrInfo.child == DateTime) {
-                            const raw = datetime_to_iso(value);
-                            defer common.strDeinit(raw);
-
-                            return initStr(raw);
+                        } else if (comptime hasIntoJson(ptrInfo.child)) {
+                            return value.intoJson();
                         } else if (@typeInfo(ptrInfo.child) == .@"opaque") {
                             @compileError("Unable to interpret '" ++ @typeName(T) ++ "' as a JSON value");
                         } else {
@@ -295,19 +292,7 @@ pub const Json = opaque {
                             return fromItems(value);
                         }
 
-                        if (ptrInfo.sentinel()) |sentinel| {
-                            if (sentinel == 0) {
-                                return initStr(value);
-                            }
-                        }
-
-                        const tmp = common.ra.dupeSentinel(u8, value, 0) catch {
-                            // todo! remove this when c_str will be replaced with slice
-                            return initNull();
-                        };
-                        defer common.ra.free(tmp);
-
-                        return initStr(tmp);
+                        return initStr(value);
                     },
                     .many => {
                         if (ptrInfo.child == u8 and ptrInfo.sentinel() == 0) {
@@ -342,6 +327,13 @@ pub const Json = opaque {
         }
     }
 
+    fn hasIntoJson(comptime T: type) bool {
+        return switch (@typeInfo(T)) {
+            .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(T, "intoJson"),
+            else => false,
+        };
+    }
+
     fn fromItems(items: anytype) *Json {
         const list = initArray();
         for (items) |item| {
@@ -349,17 +341,5 @@ pub const Json = opaque {
         }
 
         return list;
-    }
-
-    /// Creates new owned `Json` instance for `anytype` or reference for `*Json`
-    pub fn fromOrRef(json_like: anytype) Shared(*Json) {
-        if (@TypeOf(json_like) == *Json) {
-            return Shared(*Json).fromBorrowed(json_like);
-        } else if (@TypeOf(json_like) == *const Json) {
-            return Shared(*Json).fromBorrowed(@constCast(json_like));
-        } else {
-            const json = Json.from(json_like);
-            return Shared(*Json).fromOwned(json);
-        }
     }
 };

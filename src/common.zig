@@ -99,39 +99,3 @@ pub fn EntityList(comptime T: type) type {
         }
     };
 }
-
-/// Provides unified instance management, so you can `move` or `deinit` it unconditionally.
-/// If inner value is owned by Zig, it will be `deinit`ed automatically.
-/// If inner value is borrowed (referenced) it will be `deinit`ed by the owner later.
-pub fn Shared(comptime T: type) type {
-    return extern struct {
-        const Self = @This();
-        value: T,
-        owned: bool,
-
-        pub fn fromBorrowed(value: T) Self {
-            return .{ .value = value, .owned = false };
-        }
-
-        pub fn fromOwned(value: T) Self {
-            return .{ .value = value, .owned = true };
-        }
-
-        /// Make owned value be managed by a receiver.
-        /// After this, stored value becomes borrowed for the caller.
-        pub fn move(self: *Self) T {
-            self.owned = false;
-            return self.value;
-        }
-
-        pub fn borrow(self: *const Self) T {
-            return self.value;
-        }
-
-        pub fn deinit(self: Self) void {
-            if (self.owned) {
-                self.value.deinit();
-            }
-        }
-    };
-}

@@ -2,6 +2,8 @@ const std = @import("std");
 
 const common = @import("./common.zig");
 const locals = @import("./locals.zig");
+const string = @import("./string.zig");
+const String = string.String;
 
 pub const Destroy = *const fn (*anyopaque) callconv(.c) void;
 
@@ -42,14 +44,44 @@ pub const OwnedList = extern struct {
     }
 };
 
+/// `ctx.own` of `String` gives `Str`: the owner is the request
+pub fn Owned(comptime T: type) type {
+    if (T == String) return string.Str;
+    if (T == ?String) return ?string.Str;
+    return T;
+}
+
+/// `Destroy` gets only a pointer, so the length is kept in a separate allocation
+pub fn SliceBox(comptime S: type) type {
+    return struct {
+        memory: S,
+
+        pub fn create(memory: S) error{OutOfMemory}!*@This() {
+            const self = try common.ra.create(@This());
+            self.* = .{ .memory = memory };
+            return self;
+        }
+
+        pub fn destroy(raw: *anyopaque) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            common.ra.free(self.memory);
+            common.ra.destroy(self);
+        }
+    };
+}
+
 pub fn destroyFn(comptime P: type) Destroy {
     const info = @typeInfo(P);
+    if (P == *String or P == *const String) {
+        @compileError("Pass `p.String` to `ctx.own` by value: the variable does not live until the request end");
+    }
+
     if (info != .pointer or info.pointer.size != .one) {
         if (info == .@"struct" and @hasDecl(P, "moveTo")) {
             @compileError("Use `.moveTo(ctx)` instead of `ctx.own` for '" ++ @typeName(P) ++ "'");
         }
 
-        @compileError("`ctx.own` takes a pointer to a value with `deinit`, got '" ++ @typeName(P) ++ "'");
+        @compileError("`ctx.own` takes a pointer to a value with `deinit` or a slice allocated with `p.ra`, got '" ++ @typeName(P) ++ "'");
     }
 
     return &struct {

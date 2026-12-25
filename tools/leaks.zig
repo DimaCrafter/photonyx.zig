@@ -4,7 +4,8 @@ const Node = Ast.Node.Index;
 const Allocator = std.mem.Allocator;
 const Error = Allocator.Error;
 
-// Finds database queries and records that are never freed, or are freed twice.
+// Finds database queries and records that are never freed, or are freed twice,
+// strings of freed records that are stored with `setLocal`, and copies of record strings that are changed.
 // There are no types in the AST, so models are recognized by names: `@import("db").<group>.<Model>`.
 // When a value leaves the function in a way that is not understood, nothing is reported.
 
@@ -131,8 +132,13 @@ const Value = struct {
     /// Number of names after `@import("db")`
     depth: u8 = 0,
     resource: ?usize = null,
+    /// Record that the value points into, for example `it.name`
+    source: ?usize = null,
+    /// `from` in `.from(it.name)`: a number copied from a record has no such token, a string has
+    string_token: ?Ast.TokenIndex = null,
 
-    const Kind = enum { other, null, path, query, owned_query, record };
+    /// `items` is the result of `list.items()`, `element` is one of them, both have only `source`
+    const Kind = enum { other, null, path, query, owned_query, record, items, element };
     const other: Value = .{};
 
     fn isModel(self: Value) bool {
@@ -172,6 +178,8 @@ const Status = enum {
 const Slot = struct {
     status: Status = .absent,
     has_errdefer: bool = false,
+    /// String of this record that is stored with `setLocal`
+    stored_at: ?Ast.TokenIndex = null,
 };
 
 const State = struct {
@@ -195,6 +203,8 @@ const Local = struct {
     name: []const u8,
     scope: usize,
     value: Value,
+    /// Record field in `var name = it.name;`
+    copy_of: ?Node = null,
 };
 
 const Function = struct {
@@ -229,7 +239,9 @@ const Function = struct {
             .field_access => {
                 const target = try self.eval(data.node_and_token[0]);
                 if (target.kind == .path) return .{ .kind = .path, .depth = target.depth +| 1 };
-                return .other;
+                if (target.kind == .record) return .{ .source = target.resource };
+                if (target.kind == .items) return .other;
+                return .{ .source = target.source };
             },
 
             .call, .call_comma, .call_one, .call_one_comma => {
@@ -260,6 +272,10 @@ const Function = struct {
                 const value = if (decl.ast.init_node.unwrap()) |init_node| try self.eval(init_node) else Value.other;
 
                 try self.bind(tree.tokenSlice(decl.ast.mut_token + 1), value);
+                if (tree.tokenTag(decl.ast.mut_token) == .keyword_var and isFieldCopy(tree, value, decl.ast.init_node)) {
+                    self.locals.items[self.locals.items.len - 1].copy_of = decl.ast.init_node.unwrap();
+                }
+
                 return .other;
             },
 
@@ -268,6 +284,10 @@ const Function = struct {
                 const value = try self.eval(source);
                 if (self.isDiscard(target)) {
                     return .other;
+                }
+
+                if (tree.nodeTag(target) == .identifier) {
+                    if (self.findLocal(tree.getNodeSource(target))) |local| local.copy_of = null;
                 }
 
                 const old = try self.eval(target);
@@ -355,8 +375,15 @@ const Function = struct {
             },
 
             .address_of => {
-                self.escape(try self.eval(data.node));
-                return .other;
+                const value = try self.eval(data.node);
+                self.escape(value);
+                return .{ .source = value.source };
+            },
+
+            .array_access => {
+                const target = try self.eval(data.node_and_node[0]);
+                _ = try self.eval(data.node_and_node[1]);
+                return elementOf(target);
             },
 
             .bool_not, .negation, .negation_wrap, .bit_not => {
@@ -367,7 +394,7 @@ const Function = struct {
             // zig fmt: off
             .equal_equal, .bang_equal, .less_than, .greater_than, .less_or_equal, .greater_or_equal,
             .mul, .div, .mod, .mul_wrap, .mul_sat, .add, .sub, .array_cat, .add_wrap, .sub_wrap, .add_sat, .sub_sat,
-            .shl, .shl_sat, .shr, .bit_and, .bit_xor, .bit_or, .array_access,
+            .shl, .shl_sat, .shr, .bit_and, .bit_xor, .bit_or,
             // zig fmt: on
             => {
                 _ = try self.eval(data.node_and_node[0]);
@@ -382,8 +409,8 @@ const Function = struct {
             .array_init_dot, .array_init_dot_comma, .array_init_dot_two, .array_init_dot_two_comma,
             // zig fmt: on
             => {
-                try self.evalArgument(node, false);
-                return .other;
+                const value = try self.evalArgument(node, false);
+                return .{ .source = value.source, .string_token = value.string_token };
             },
 
             // zig fmt: off
@@ -431,8 +458,14 @@ const Function = struct {
         const callee = call.ast.fn_expr;
         if (tree.nodeTag(callee) != .field_access) {
             _ = try self.eval(callee);
+
+            var last: Value = .other;
             for (call.ast.params) |param| {
-                try self.evalArgument(param, false);
+                last = try self.evalArgument(param, false);
+            }
+
+            if (tree.nodeTag(callee) == .enum_literal and call.ast.params.len == 1) {
+                return stringOf(last, tree.nodeMainToken(callee), tree);
             }
 
             return .other;
@@ -449,8 +482,37 @@ const Function = struct {
         }
 
         const borrows = is(name, &.{ "send", "sendJson", "pick", "from", "print", "debug", "info", "warn", "err" });
+        var last: Value = .other;
         for (call.ast.params) |param| {
-            try self.evalArgument(param, borrows);
+            last = try self.evalArgument(param, borrows);
+        }
+
+        if (is(name, &.{"setLocal"})) {
+            try self.storeString(last);
+            return .other;
+        }
+
+        // `p.String.from` copies, unlike `p.Str.from`
+        const copies = std.mem.eql(u8, tree.tokenSlice(name_token - 2), "String");
+        if (call.ast.params.len == 1 and !copies) {
+            const string = stringOf(last, name_token, tree);
+            if (string.source != null) return string;
+        }
+
+        if (target.source != null and target.kind == .other) {
+            if (is(name, &.{ "str", "trim" })) {
+                return .{ .source = target.source, .string_token = target.string_token orelse name_token };
+            }
+
+            if (is(name, &.{"slice"})) return .{ .source = target.source };
+        }
+
+        if (target.kind == .record and is(name, &.{"items"})) {
+            return .{ .kind = .items, .source = target.resource };
+        }
+
+        if (is(name, &.{ "append", "prepend", "set", "deinit" }) and tree.nodeTag(target_node) == .identifier) {
+            try self.checkCopy(tree.getNodeSource(target_node), name_token);
         }
 
         if (is(name, &.{ "exit", "fatal", "panic" })) {
@@ -504,20 +566,63 @@ const Function = struct {
         return .other;
     }
 
-    fn evalArgument(self: *Function, node: Node, borrows: bool) Error!void {
+    /// For a structure returns the first string that points into a record
+    fn evalArgument(self: *Function, node: Node, borrows: bool) Error!Value {
         var buffer: [2]Node = undefined;
         if (self.tree.fullStructInit(&buffer, node)) |init| {
-            for (init.ast.fields) |field| {
-                try self.evalArgument(field, borrows);
-            }
+            return self.evalItems(init.ast.fields, borrows);
         } else if (self.tree.fullArrayInit(&buffer, node)) |init| {
-            for (init.ast.elements) |element| {
-                try self.evalArgument(element, borrows);
-            }
-        } else {
-            const value = try self.eval(node);
-            if (!borrows) self.escape(value);
+            return self.evalItems(init.ast.elements, borrows);
         }
+
+        const value = try self.eval(node);
+        if (!borrows) self.escape(value);
+        return value;
+    }
+
+    fn evalItems(self: *Function, items: []const Node, borrows: bool) Error!Value {
+        var result: Value = .other;
+        for (items) |item| {
+            const value = try self.evalArgument(item, borrows);
+            if (result.string_token == null and value.string_token != null) {
+                result = value;
+            }
+        }
+
+        return result;
+    }
+
+    fn checkCopy(self: *Function, name: []const u8, token: Ast.TokenIndex) Error!void {
+        const local = self.findLocal(name) orelse return;
+        const field = self.tree.getNodeSource(local.copy_of orelse return);
+        const message = try self.format(
+            "`{s}` is a copy of `{s}`, changing it breaks the record: use `&{s}` or `p.String.from({s})`",
+            .{ name, field, field, field },
+        );
+        try self.problems.append(self.arena, .{ .token = token, .message = message });
+    }
+
+    fn storeString(self: *Function, value: Value) Error!void {
+        const token = value.string_token orelse return;
+        const index = value.source orelse return;
+        const current = self.slot(index);
+
+        switch (current.status) {
+            .live => current.stored_at = token,
+            .deferred, .freed => try self.reportStored(index, token),
+            .absent, .owned, .unknown => {},
+        }
+    }
+
+    fn reportStored(self: *Function, index: usize, token: Ast.TokenIndex) Error!void {
+        if (!self.state.reachable) return;
+
+        const resource = self.resources.items[index];
+        const message = try self.format(
+            "string of `{s}` is stored until the request end, but `deinit` on line {d} frees it: use `ctx.own` or `.moveTo(ctx)` instead of `deinit`",
+            .{ resource.name orelse "result", self.lineOf(resource.handled_at.?) },
+        );
+        try self.problems.append(self.arena, .{ .token = token, .message = message });
     }
 
     fn evalBuiltin(self: *Function, node: Node) Error!Value {
@@ -536,7 +641,7 @@ const Function = struct {
         }
 
         for (params) |param| {
-            try self.evalArgument(param, false);
+            _ = try self.evalArgument(param, false);
         }
 
         if (is(name, &.{"@panic"})) {
@@ -651,10 +756,10 @@ const Function = struct {
     }
 
     fn evalFor(self: *Function, info: Ast.full.For) Error!Value {
+        var elements: std.ArrayList(Value) = .empty;
         for (info.ast.inputs) |input| {
-            if (self.tree.nodeTag(input) != .for_range) {
-                _ = try self.eval(input);
-            }
+            const value = if (self.tree.nodeTag(input) == .for_range) Value.other else try self.eval(input);
+            try elements.append(self.arena, elementOf(value));
         }
 
         const before = try self.state.clone(self.arena);
@@ -666,6 +771,12 @@ const Function = struct {
         try self.frames.append(self.arena, &frame);
 
         self.scope += 1;
+        var token = info.payload_token;
+        for (elements.items) |element| {
+            try self.bind(self.payloadName(token), element);
+            token += if (self.tree.tokenTag(token) == .asterisk) 3 else 2;
+        }
+
         _ = try self.eval(info.ast.then_expr);
         try self.closeScope();
         _ = self.frames.pop();
@@ -738,6 +849,10 @@ const Function = struct {
             .live => {
                 current.status = if (self.in_defer == .always) .deferred else status;
                 resource.handled_at = token;
+
+                if (current.status != .owned) {
+                    if (current.stored_at) |stored_at| try self.reportStored(index, stored_at);
+                }
             },
             .deferred, .freed, .owned => {
                 if (self.state.reachable) {
@@ -791,12 +906,12 @@ const Function = struct {
         }
     }
 
-    fn findLocal(self: *Function, name: []const u8) ?Local {
+    fn findLocal(self: *Function, name: []const u8) ?*Local {
         var i = self.locals.items.len;
         while (i > 0) {
             i -= 1;
             if (std.mem.eql(u8, self.locals.items[i].name, name)) {
-                return self.locals.items[i];
+                return &self.locals.items[i];
             }
         }
 
@@ -977,6 +1092,7 @@ const Function = struct {
                 }
 
                 ours.has_errdefer = ours.has_errdefer or theirs.has_errdefer;
+                ours.stored_at = ours.stored_at orelse theirs.stored_at;
             }
         }
     }
@@ -993,6 +1109,26 @@ const Function = struct {
         return std.fmt.allocPrint(self.arena, fmt, args);
     }
 };
+
+fn elementOf(value: Value) Value {
+    return if (value.kind == .items) .{ .kind = .element, .source = value.source } else .other;
+}
+
+/// `it.name` or `it.name.?`
+fn isFieldCopy(tree: *const Ast, value: Value, init_node: Ast.Node.OptionalIndex) bool {
+    const node = init_node.unwrap() orelse return false;
+    if (value.source == null or value.kind != .other or value.string_token != null) return false;
+    return switch (tree.nodeTag(node)) {
+        .field_access, .unwrap_optional => true,
+        else => false,
+    };
+}
+
+/// Result of `from(value)` when `value` points into a record
+fn stringOf(value: Value, token: Ast.TokenIndex, tree: *const Ast) Value {
+    if (value.source == null or !is(tree.tokenSlice(token), &.{ "from", "fromNative" })) return .other;
+    return .{ .source = value.source, .string_token = token };
+}
 
 fn is(name: []const u8, names: []const []const u8) bool {
     for (names) |item| {

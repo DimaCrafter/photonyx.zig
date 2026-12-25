@@ -2,6 +2,13 @@ const std = @import("std");
 
 const common = @import("./common.zig");
 pub const ra = common.ra;
+pub const Slice = common.Slice;
+
+const string = @import("./string.zig");
+pub const Str = string.Str;
+pub const OptStr = string.OptStr;
+pub const String = string.String;
+
 pub const HttpCode = @import("./codes.zig").HttpCode;
 pub const Json = @import("./json.zig").Json;
 pub const pick = @import("./json.zig").pick;

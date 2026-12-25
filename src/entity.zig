@@ -6,6 +6,10 @@ const common = @import("./common.zig");
 const c_str = common.c_str;
 const Slice = common.Slice;
 
+const string = @import("./string.zig");
+const Str = string.Str;
+const OptStr = string.OptStr;
+
 const HttpCode = @import("./codes.zig").HttpCode;
 const Json = @import("./json.zig").Json;
 const Session = @import("./session.zig").Session;
@@ -25,7 +29,7 @@ extern "C" fn http_context_get_address(ctx: *HttpContext) callconv(.c) Slice(u8)
 extern "C" fn http_context_get_peer_address(ctx: *HttpContext) callconv(.c) Slice(u8);
 extern "C" fn http_context_get_ip(ctx: *const HttpContext) callconv(.c) CIpAddress;
 extern "C" fn http_context_get_method(ctx: *const HttpContext) callconv(.c) HttpMethod;
-extern "C" fn http_context_get_param(ctx: *const HttpContext, name: Slice(u8)) callconv(.c) OptionalSlice;
+extern "C" fn http_context_get_param(ctx: *const HttpContext, name: Str) callconv(.c) OptStr;
 extern "C" fn http_context_local_get(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, status: ?*u8) callconv(.c) ?*anyopaque;
 extern "C" fn http_context_local_set(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, ptr: ?*anyopaque, destroy: ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) bool;
 extern "C" fn http_context_local_remove(ctx: *HttpContext, key: Slice(u8)) callconv(.c) bool;
@@ -50,12 +54,38 @@ const CIpAddress = extern struct {
     bytes: [16]u8,
 };
 
+/// A given `Json` stays owned by the caller
+fn dumpJson(value: anytype) c_str {
+    const T = @TypeOf(value);
+    if (T == *Json or T == *const Json) return value.dump();
+
+    const json = Json.from(value);
+    defer json.deinit();
+
+    return json.dump();
+}
+
 pub const HttpContext = opaque {
     /// Calls `value.deinit()` when the request ends and returns `value`; `null` is passed through.
-    /// Values are freed in reverse order. Do not call `deinit` yourself after that.
-    pub fn own(self: *HttpContext, value: anytype) @TypeOf(value) {
+    /// `p.String` is passed by value and gives `p.Str`, use only the result after that.
+    /// A slice must be allocated with `p.ra`: its memory is freed, `deinit` of items is not called.
+    /// Values are freed in reverse order. Do not free them yourself after that.
+    pub fn own(self: *HttpContext, value: anytype) owned.Owned(@TypeOf(value)) {
         if (@typeInfo(@TypeOf(value)) == .optional) {
             return if (value) |inner| self.own(inner) else null;
+        }
+
+        if (@TypeOf(value) == string.String) {
+            _ = self.own(value.allocated());
+            return value.str();
+        }
+
+        const info = @typeInfo(@TypeOf(value));
+        if (info == .pointer and info.pointer.size == .slice) {
+            const Box = owned.SliceBox(@TypeOf(value));
+            const box = Box.create(value) catch |err| oom(err);
+            self.ownRaw(box, Box.destroy);
+            return value;
         }
 
         const destroy = comptime owned.destroyFn(@TypeOf(value));
@@ -192,8 +222,8 @@ pub const HttpContext = opaque {
     /// Value of `{name}` from the route path as it is in the URL (not percent-decoded),
     /// valid until the handler returns
     pub inline fn param(self: *const HttpContext, name: []const u8) ?[]const u8 {
-        const value = http_context_get_param(self, Slice(u8).fromNative(name));
-        return if (value.ptr) |ptr| ptr[0..value.len] else null;
+        const value = http_context_get_param(self, .from(name));
+        return if (value.get()) |found| found.slice() else null;
     }
 
     pub fn beginStream(self: *HttpContext, code: HttpCode) error{ClientGone}!ResponseStream {
@@ -236,10 +266,7 @@ pub const HttpContext = opaque {
         const res = http_context_get_response(self);
 
         if (@hasField(S, "json")) {
-            const json = Json.fromOrRef(@field(response, "json"));
-            defer json.deinit();
-
-            const msg = json.borrow().dump();
+            const msg = dumpJson(@field(response, "json"));
             defer common.strDeinit(msg);
 
             res.setPayloadCopy(msg[0..std.mem.len(msg)]);
@@ -296,10 +323,7 @@ pub const HttpContext = opaque {
         const failure = Error.init(common.ra, "the request is already answered", .{});
 
         if (@hasField(S, "json")) {
-            const json = Json.fromOrRef(@field(response, "json"));
-            defer json.deinit();
-
-            const msg = json.borrow().dump();
+            const msg = dumpJson(@field(response, "json"));
             defer common.strDeinit(msg);
 
             return self.logIgnoredBody(failure, code, msg[0..std.mem.len(msg)]);
@@ -368,17 +392,15 @@ fn destroyParsedArena(raw: *anyopaque) callconv(.c) void {
     allocator.destroy(arena);
 }
 
-const OptionalSlice = extern struct { ptr: ?[*]const u8, len: usize };
-
-extern "C" fn http_headers_get(headers: *const HttpHeaders, name: Slice(u8)) callconv(.c) OptionalSlice;
+extern "C" fn http_headers_get(headers: *const HttpHeaders, name: Str) callconv(.c) OptStr;
 extern "C" fn http_headers_set(headers: *HttpHeaders, name: c_str, value: c_str) callconv(.c) void;
 extern "C" fn http_headers_set_default(headers: *HttpHeaders, name: c_str, value: c_str) callconv(.c) void;
 extern "C" fn http_headers_set_normal(headers: *HttpHeaders, name: c_str, value: c_str) callconv(.c) void;
 
 pub const HttpHeaders = opaque {
     pub inline fn get(self: *const HttpHeaders, name: []const u8) ?[]const u8 {
-        const value = http_headers_get(self, Slice(u8).fromNative(name));
-        return if (value.ptr) |ptr| ptr[0..value.len] else null;
+        const value = http_headers_get(self, .from(name));
+        return if (value.get()) |found| found.slice() else null;
     }
 
     pub inline fn set(self: *HttpHeaders, name: c_str, value: c_str) void {

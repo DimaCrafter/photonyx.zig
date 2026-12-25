@@ -133,7 +133,8 @@ pub const LintOptions = struct {
     paths: []const []const u8 = &.{"src"},
 };
 
-/// Adds the `lint` step: finds queries and records that are not freed or are freed twice
+/// Adds the `lint` step: finds queries and records that are not freed or are freed twice,
+/// and strings of freed records in local values
 ///
 ///     _ = @import("photonyx").addLint(b, .{});
 pub fn addLint(b: *std.Build, options: LintOptions) *std.Build.Step {

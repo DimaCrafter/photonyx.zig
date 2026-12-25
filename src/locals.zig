@@ -1,5 +1,7 @@
 const std = @import("std");
 
+const string = @import("./string.zig");
+
 pub const reserved_prefix = "px.";
 
 /// Key of the local value: `T.local_key` when the type declares it, `@typeName(T)` otherwise.
@@ -41,10 +43,14 @@ pub fn assertLocalType(comptime T: type) void {
         },
         .pointer => |p| {
             if (p.size == .slice) {
-                @compileError("locals: `" ++ @typeName(T) ++ "` is a slice and has no stable layout, use `Slice(T)` or a `ptr`/`len` pair");
+                @compileError("locals: `" ++ @typeName(T) ++ "` is a slice and has no stable layout, use `p.Str` for text or `p.Slice(T)`");
             }
         },
         .@"struct" => |s| {
+            if (T == string.String) {
+                @compileError("locals: `p.String` owns its memory and would leak, store `p.Str`: `ctx.own(string)` returns it");
+            }
+
             if (s.layout != .@"extern") {
                 @compileError("locals: `" ++ @typeName(T) ++ "` must be an `extern struct`, other layouts are not stable between modules");
             }
@@ -128,6 +134,10 @@ fn mixSigned(h: u64, value: anytype) u64 {
 fn hashType(comptime T: type, h0: u64) u64 {
     var h = mixInt(h0, @sizeOf(T));
     h = mixInt(h, @alignOf(T));
+
+    // Otherwise the hash is the same as of `Slice(T)`: pointers do not include the child type
+    if (T == string.Str) return mixInt(h, 10);
+    if (T == string.OptStr) return mixInt(h, 11);
 
     switch (@typeInfo(T)) {
         .int => |i| {
@@ -237,6 +247,12 @@ test "fingerprint of primitives and arrays" {
     try testing.expect(comptime fingerprintOf(u32) != fingerprintOf(i32));
     try testing.expect(comptime fingerprintOf([4]u8) != fingerprintOf([8]u8));
     try testing.expect(comptime fingerprintOf(*const u8) != fingerprintOf(*u8));
+}
+
+test "fingerprint tells strings from slices" {
+    const Slice = @import("./common.zig").Slice;
+    try testing.expect(comptime fingerprintOf(string.Str) != fingerprintOf(Slice(u8)));
+    try testing.expect(comptime fingerprintOf(string.Str) != fingerprintOf(string.OptStr));
 }
 
 test "extern types with pointers and enums are accepted" {

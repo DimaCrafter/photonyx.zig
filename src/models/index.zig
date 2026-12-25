@@ -20,6 +20,7 @@ const c_str = common.c_str;
 const datetime = @import("../datetime.zig");
 pub const DateTime = datetime.DateTime;
 pub const current_date = datetime.current_date;
+pub const String = @import("../string.zig").String;
 
 extern "C" fn datetime_to_string(value: *const DateTime) callconv(.c) c_str;
 

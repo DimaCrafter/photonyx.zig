@@ -120,6 +120,76 @@ test "freed twice" {
     , &.{.{ 3, "the first `deinit` is on line 7" }});
 }
 
+test "string of a freed record in a local value" {
+    try expect(
+        \\const it = Item.find(w) orelse return;
+        \\defer it.deinit();
+        \\ctx.setLocal(User, .{
+        \\    .id = it.id,
+        \\    .name = .from(it.name),
+        \\});
+    , &.{.{ 5, "string of `it` is stored until the request end, but `deinit` on line 7" }});
+    try expect(
+        \\const it = Item.find(w) orelse return;
+        \\ctx.setLocal(User, .{ .name = p.Str.from(it.name).trim() });
+        \\it.deinit();
+    , &.{.{ 2, "`deinit` on line 8" }});
+    try expect(
+        \\const it = Item.find(w) orelse return;
+        \\defer it.deinit();
+        \\const name = it.name;
+        \\const user: User = .{ .name = .from(name) };
+        \\ctx.setLocal(User, user);
+    , &.{.{ 4, "string of `it`" }});
+    try expect(
+        \\const it = Item.find(w) orelse return;
+        \\defer it.deinit();
+        \\if (it.email) |email| ctx.setLocal(User, .{ .email = .from(email) });
+        \\ctx.setLocal(User, .{ .email = .from(it.email orelse "none") });
+        \\ctx.setLocal(User, .{ .email = p.Slice(u8).fromNative(it.email.?) });
+    , &.{ .{ 3, "string of `it`" }, .{ 4, "string of `it`" }, .{ 5, "string of `it`" } });
+    try expect(
+        \\const it = Item.find(w) orelse return;
+        \\if (flag) ctx.setLocal(User, .{ .name = .from(it.name) });
+        \\it.deinit();
+    , &.{.{ 2, "string of `it`" }});
+}
+
+test "string of a list item in a local value" {
+    try expect(
+        \\const q = Item.where(w);
+        \\defer q.deinit();
+        \\const list = q.all();
+        \\defer list.deinit();
+        \\for (0.., list.items()) |i, it| {
+        \\    ctx.setLocal(User, .{ .id = i, .name = it.name.str() });
+        \\}
+        \\ctx.setLocal(User, .{ .name = .from(list.items()[0].name) });
+    , &.{ .{ 6, "string of `list`" }, .{ 8, "string of `list`" } });
+    try expect(
+        \\const it = Item.find(w) orelse return;
+        \\defer it.deinit();
+        \\ctx.setLocal(User, .{ .name = it.name.trim() });
+        \\ctx.setLocal(User, .{ .name = .from(&it.name) });
+        \\ctx.setLocal(User, .{ .name = .from(it.name.slice()) });
+    , &.{ .{ 3, "string of `it`" }, .{ 4, "string of `it`" }, .{ 5, "string of `it`" } });
+}
+
+test "copy of a record string is changed" {
+    try expect(
+        \\const it = ctx.own(Item.find(w)) orelse return;
+        \\var name = it.name;
+        \\try name.append("x");
+    , &.{.{ 3, "`name` is a copy of `it.name`, changing it breaks the record: use `&it.name`" }});
+    try expect(
+        \\const list = Item.where(w).moveTo(ctx).all();
+        \\for (list.items()) |it| {
+        \\    var note = it.note.?;
+        \\    note.deinit();
+        \\}
+    , &.{.{ 4, "`note` is a copy of `it.note.?`" }});
+}
+
 test "correct code" {
     const cases: []const []const u8 = &.{
         \\const q = Item.where(w);
@@ -211,6 +281,48 @@ test "correct code" {
         \\var q = Item.where(w);
         \\defer q.deinit();
         \\q = q.limit(0, 10);
+        ,
+        \\const it = Item.where(w).moveTo(ctx).first() orelse return;
+        \\ctx.setLocal(User, .{ .id = it.id, .name = .from(it.name) });
+        ,
+        \\const it = ctx.own(Item.find(w)) orelse return;
+        \\ctx.setLocal(User, .{ .name = .from(it.name) });
+        ,
+        \\const it = Item.find(w) orelse return;
+        \\ctx.setLocal(User, .{ .name = .from(it.name) });
+        \\_ = ctx.own(it);
+        ,
+        // numbers and copies do not point into the record
+        \\const it = Item.find(w) orelse return;
+        \\defer it.deinit();
+        \\ctx.setLocal(User, .{ .id = it.id, .name = .from("admin") });
+        \\ctx.setLocal(User, .{ .name = .from(ctx.own(try p.ra.dupe(u8, it.name))) });
+        \\const user: User = .{ .id = it.id, .name = .from(it.name) };
+        \\ctx.setLocal(Id, .{ .id = user.id });
+        \\ctx.sendJson(.ok, .{ .name = p.Str.from(it.name) });
+        \\ctx.setLocal(User, .{ .name = ctx.own(try p.String.from(it.name)) });
+        ,
+        \\const it = Item.find(w) orelse return;
+        \\defer it.deinit();
+        \\// lint: ignore
+        \\ctx.setLocal(User, .{ .name = .from(it.name) });
+        ,
+        // strings are changed in place or copied
+        \\const list = Item.where(w).moveTo(ctx).all();
+        \\for (list.items()) |it| {
+        \\    try it.name.prepend("x");
+        \\    const name = &it.name;
+        \\    try name.append("x");
+        \\    if (it.note) |*note| try note.set("x");
+        \\    var copy = try p.String.from(it.name);
+        \\    defer copy.deinit();
+        \\    try copy.append("x");
+        \\    var count = it.count;
+        \\    count += 1;
+        \\    var other = it.name;
+        \\    other = try p.String.from("x");
+        \\    other.deinit();
+        \\}
         ,
         // passed to unknown code
         "const it = Item.find(w); store(it);",
