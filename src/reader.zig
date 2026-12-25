@@ -66,6 +66,43 @@ pub const Reader = struct {
         segment: ?Segment = null,
     };
 
+    /// Collects problems of a value that is already read: `pub fn check(self: T, problems: *Problems) void`
+    pub const Problems = struct {
+        reader: *Reader,
+        path: *const Path,
+        offset: usize,
+        is_empty: bool = true,
+
+        /// `path` is a tuple of keys and indexes inside of the checked value, `.{}` is the value itself.
+        /// `problem` is a struct with `type`, `message` and any other fields for the client.
+        pub fn add(self: *Problems, path: anytype, problem: anytype) void {
+            self.is_empty = false;
+
+            var nodes: [path.len + 1]Path = undefined;
+            nodes[0] = self.path.*;
+            inline for (path, 1..) |segment, i| {
+                nodes[i] = .{ .parent = &nodes[i - 1], .segment = self.segmentOf(segment) };
+            }
+
+            self.reader.addProblem(&nodes[path.len], self.offset, problem);
+        }
+
+        /// Calls `check` with problems of the item at `index`
+        pub fn checkItem(self: *Problems, index: usize, item: anytype, comptime check: anytype) void {
+            const item_path: Path = .{ .parent = self.path, .segment = .{ .index = index } };
+            var problems: Problems = .{ .reader = self.reader, .path = &item_path, .offset = self.offset };
+            check(item, &problems);
+            self.is_empty = self.is_empty and problems.is_empty;
+        }
+
+        fn segmentOf(self: *Problems, value: anytype) Segment {
+            return switch (@typeInfo(@TypeOf(value))) {
+                .int, .comptime_int => .{ .index = value },
+                else => .{ .key = self.reader.arena.dupe(u8, value) catch @panic("OOM") },
+            };
+        }
+    };
+
     pub fn init(arena: Allocator, text: []const u8, options: Options) Reader {
         return .{ .arena = arena, .options = options, .text = text, .scanner = .initCompleteInput(arena, text) };
     }
@@ -177,7 +214,7 @@ pub const Reader = struct {
             },
             .@"struct" => |info| {
                 if (!info.is_tuple and !@hasDecl(T, "jsonParse")) {
-                    return self.readStruct(T, path);
+                    return self.readChecked(T, path);
                 }
             },
             else => {},
@@ -186,7 +223,27 @@ pub const Reader = struct {
         return self.readValue(T, path);
     }
 
+    fn readChecked(self: *Reader, comptime T: type, path: *const Path) ReadError!T {
+        _ = try self.peekValue();
+        const start = self.value_start;
+
+        const value: T = if (@hasDecl(T, "WrappedJson"))
+            .{ .value = try self.read(T.WrappedJson, path) }
+        else
+            try self.readStruct(T, path);
+
+        if (@hasDecl(T, "check")) {
+            var problems: Problems = .{ .reader = self, .path = path, .offset = start };
+            value.check(&problems);
+            if (!problems.is_empty) return error.Invalid;
+        }
+
+        return value;
+    }
+
     fn readValue(self: *Reader, comptime T: type, path: *const Path) ReadError!T {
+        comptime assertNoChecks(T, T);
+
         const kind: Kind = .of(try self.peekValue());
         const raw = try self.takeValue();
 
@@ -211,6 +268,7 @@ pub const Reader = struct {
         if (comptime hasJsonParse(T)) {
             if (@hasDecl(T, "Raw")) {
                 if (std.json.parseFromSliceLeaky(T.Raw, self.arena, raw, self.parseOptions())) |_| {} else |raw_err| {
+                    if (comptime hasJsonParse(T.Raw)) return self.failValue(T.Raw, path, raw, got, raw_err);
                     if (isWrongType(T.Raw, raw_err)) return self.unexpected(path, comptime Kind.expectedBy(T.Raw).?, got);
                 }
             }
@@ -385,7 +443,7 @@ pub const Reader = struct {
         self.problems.append(self.arena, .{
             .path = segments.items,
             .position = if (offset) |value| self.positionOf(value) else null,
-            .message = problem.message,
+            .message = self.arena.dupe(u8, problem.message) catch @panic("OOM"),
             .json = self.dump(segments.items, problem),
         }) catch @panic("OOM");
     }
@@ -430,7 +488,7 @@ fn syntaxError(err: anyerror) error{Syntax} {
 }
 
 /// JSON type names for the client
-const Kind = enum {
+pub const Kind = enum {
     null,
     boolean,
     integer,
@@ -451,7 +509,7 @@ const Kind = enum {
         };
     }
 
-    fn expectedBy(comptime T: type) ?Kind {
+    pub fn expectedBy(comptime T: type) ?Kind {
         return switch (@typeInfo(T)) {
             .bool => .boolean,
             .int => .integer,
@@ -490,10 +548,28 @@ fn isWrongType(comptime T: type, err: anyerror) bool {
 
 fn RawType(comptime T: type) type {
     if (!hasJsonParse(T)) return T;
-    return if (@hasDecl(T, "Raw")) T.Raw else void;
+    return if (@hasDecl(T, "Raw")) RawType(T.Raw) else void;
 }
 
-fn hasJsonParse(comptime T: type) bool {
+/// `std.json` reads the whole `T` and would silently skip checks inside of it
+fn assertNoChecks(comptime Root: type, comptime T: type) void {
+    if (hasJsonParse(T)) return;
+
+    switch (@typeInfo(T)) {
+        .optional => |optional| assertNoChecks(Root, optional.child),
+        .array => |array| assertNoChecks(Root, array.child),
+        .@"union" => |info| for (info.field_types) |Field| assertNoChecks(Root, Field),
+        .@"struct" => |info| {
+            if (@hasDecl(T, "check") or @hasDecl(T, "WrappedJson")) {
+                @compileError("'" ++ @typeName(T) ++ "' can not be checked inside of '" ++ @typeName(Root) ++ "', use a struct or a slice");
+            }
+            for (info.field_types) |Field| assertNoChecks(Root, Field);
+        },
+        else => {},
+    }
+}
+
+pub fn hasJsonParse(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .@"struct", .@"union", .@"enum" => @hasDecl(T, "jsonParse"),
         else => false,

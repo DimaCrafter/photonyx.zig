@@ -17,6 +17,8 @@ const sse = @import("./sse.zig");
 const locals = @import("./locals.zig");
 const owned = @import("./owned.zig");
 const diag = @import("./diag.zig");
+const query_json = @import("./query.zig");
+const path_param = @import("./param.zig");
 const Error = @import("./error.zig").Error;
 const oom = diag.oom;
 
@@ -30,6 +32,10 @@ extern "C" fn http_context_get_peer_address(ctx: *HttpContext) callconv(.c) Slic
 extern "C" fn http_context_get_ip(ctx: *const HttpContext) callconv(.c) CIpAddress;
 extern "C" fn http_context_get_method(ctx: *const HttpContext) callconv(.c) HttpMethod;
 extern "C" fn http_context_get_param(ctx: *const HttpContext, name: Str) callconv(.c) OptStr;
+extern "C" fn http_context_get_query_string(ctx: *const HttpContext) callconv(.c) Str;
+extern "C" fn http_context_get_query(ctx: *HttpContext, name: Str) callconv(.c) OptStr;
+extern "C" fn http_context_query_count(ctx: *HttpContext) callconv(.c) usize;
+extern "C" fn http_context_query_at(ctx: *HttpContext, index: usize) callconv(.c) CQueryPair;
 extern "C" fn http_context_local_get(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, status: ?*u8) callconv(.c) ?*anyopaque;
 extern "C" fn http_context_local_set(ctx: *HttpContext, key: Slice(u8), fingerprint: u64, ptr: ?*anyopaque, destroy: ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) bool;
 extern "C" fn http_context_local_remove(ctx: *HttpContext, key: Slice(u8)) callconv(.c) bool;
@@ -53,6 +59,15 @@ const CIpAddress = extern struct {
     /// IPv4 address takes the first 4 bytes
     bytes: [16]u8,
 };
+
+const CQueryPair = extern struct { name: OptStr, value: OptStr };
+
+var arena_key: []const u8 = "";
+
+/// The arena is not shared between modules: the layout of `ArenaAllocator` depends on the compiler
+pub fn setModule(name: []const u8) void {
+    arena_key = std.fmt.allocPrint(common.ra, locals.reserved_prefix ++ "arena.v1/{s}", .{name}) catch |err| oom(err);
+}
 
 /// A given `Json` stays owned by the caller
 fn dumpJson(value: anytype) c_str {
@@ -96,6 +111,23 @@ pub const HttpContext = opaque {
     /// Like `own`, but with a custom function
     pub fn ownRaw(self: *HttpContext, ptr: *anyopaque, destroy: owned.Destroy) void {
         self.ownedList().push(ptr, destroy) catch |err| oom(err);
+    }
+
+    /// Memory that lives until the request ends, do not free it. Every call returns the same arena.
+    pub fn arena(self: *HttpContext) std.mem.Allocator {
+        const key = Slice(u8).fromNative(arena_key);
+        if (http_context_local_get(self, key, 0, null)) |raw| {
+            const existing: *std.heap.ArenaAllocator = @ptrCast(@alignCast(raw));
+            return existing.allocator();
+        }
+
+        const created = createArena();
+        self.ownRaw(created, destroyArena);
+        if (!http_context_local_set(self, key, 0, created, null)) {
+            @panic("The core rejected the arena of the request");
+        }
+
+        return created.allocator();
     }
 
     fn ownedList(self: *HttpContext) *owned.OwnedList {
@@ -162,26 +194,37 @@ pub const HttpContext = opaque {
     }
 
     pub fn validate(self: *HttpContext, comptime T: type) !T {
-        const arena = common.ra.create(std.heap.ArenaAllocator) catch |err| oom(err);
-        arena.* = .init(common.ra);
+        return self.readInput(T, self.body(), "Invalid request body");
+    }
 
-        var reader: Reader = .init(arena.allocator(), self.body(), .{
+    /// Like `validate`, but for the query string. A slice field takes all values of a repeated
+    /// parameter, unknown parameters are ignored.
+    pub fn validateQuery(self: *HttpContext, comptime T: type) !T {
+        const allocator = self.arena();
+
+        const pairs = allocator.alloc(query_json.Pair, http_context_query_count(self)) catch |err| oom(err);
+        for (pairs, 0..) |*pair, i| {
+            const raw = http_context_query_at(self, i);
+            pair.* = .{ .name = raw.name.get().?.slice(), .value = raw.value.get().?.slice() };
+        }
+
+        const text = query_json.toJson(T, allocator, pairs) catch |err| oom(err);
+        return self.readInput(T, text, "Invalid query string");
+    }
+
+    fn readInput(self: *HttpContext, comptime T: type, text: []const u8, failure_message: []const u8) !T {
+        var reader: Reader = .init(self.arena(), text, .{
             .ignore_unknown_fields = false,
             .strict_types = false,
         });
-        const value = reader.parse(T) catch {
-            defer destroyArena(arena);
-
+        return reader.parse(T) catch {
             if (self.canRespond()) {
                 http_context_get_response(self).headers().setDefault("content-type", "application/json");
             }
 
-            self.send(.{ .code = HttpCode.bad_request, .bytes = validationResponse(&reader) });
+            self.send(.{ .code = HttpCode.bad_request, .bytes = validationResponse(&reader, failure_message) });
             return error.ValidationError;
         };
-
-        self.ownRaw(arena, destroyArena);
-        return value;
     }
 
     pub inline fn header(self: *HttpContext, name: []const u8) ?[]const u8 {
@@ -228,6 +271,24 @@ pub const HttpContext = opaque {
     pub inline fn param(self: *const HttpContext, name: []const u8) ?[]const u8 {
         const value = http_context_get_param(self, .from(name));
         return if (value.get()) |found| found.slice() else null;
+    }
+
+    /// `param` as an integer or an enum, `null` if the value does not fit `T`.
+    /// Integers have only digits and `-`: `+5` and `1_000` are not accepted.
+    pub fn paramAs(self: *const HttpContext, comptime T: type, name: []const u8) ?T {
+        return path_param.parse(T, self.param(name) orelse return null);
+    }
+
+    /// Decoded value of the first query parameter `name`, valid until the handler returns.
+    /// `?name=` and `?name` give an empty string.
+    pub inline fn query(self: *HttpContext, name: []const u8) ?[]const u8 {
+        const value = http_context_get_query(self, .from(name));
+        return if (value.get()) |found| found.slice() else null;
+    }
+
+    /// Query string as it is in the URL (not percent-decoded), without `?`
+    pub inline fn queryString(self: *const HttpContext) []const u8 {
+        return http_context_get_query_string(self).slice();
     }
 
     pub fn beginStream(self: *HttpContext, code: HttpCode) error{ClientGone}!ResponseStream {
@@ -429,21 +490,27 @@ fn checkProblems(comptime T: type) void {
 
 const item_fields: []const []const u8 = &.{ "type", "path", "message" };
 
-fn validationResponse(reader: *const Reader) []const u8 {
+fn validationResponse(reader: *const Reader, message: []const u8) []const u8 {
     var out: std.Io.Writer.Allocating = .init(reader.arena);
-    writeValidationResponse(&out.writer, reader.problems.items) catch |err| oom(err);
+    writeValidationResponse(&out.writer, message, reader.problems.items) catch |err| oom(err);
     return out.written();
 }
 
-fn writeValidationResponse(writer: *std.Io.Writer, problems: []const Reader.Problem) !void {
-    try writer.writeAll(
-        \\{"type":"ValidationError","message":"Invalid request body","errors":[
-    );
+fn writeValidationResponse(writer: *std.Io.Writer, message: []const u8, problems: []const Reader.Problem) !void {
+    try writer.print(
+        \\{{"type":"ValidationError","message":"{s}","errors":[
+    , .{message});
     for (problems, 0..) |problem, i| {
         if (i != 0) try writer.writeByte(',');
         try writer.writeAll(problem.json);
     }
     try writer.writeAll("]}");
+}
+
+fn createArena() *std.heap.ArenaAllocator {
+    const arena = common.ra.create(std.heap.ArenaAllocator) catch |err| oom(err);
+    arena.* = .init(common.ra);
+    return arena;
 }
 
 fn destroyArena(raw: *anyopaque) callconv(.c) void {

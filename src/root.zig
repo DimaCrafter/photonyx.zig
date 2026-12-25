@@ -9,6 +9,8 @@ pub const Str = string.Str;
 pub const OptStr = string.OptStr;
 pub const String = string.String;
 
+pub const Url = @import("./url.zig").Url;
+
 pub const HttpCode = @import("./codes.zig").HttpCode;
 pub const Json = @import("./json.zig").Json;
 pub const pick = @import("./json.zig").pick;
@@ -65,6 +67,7 @@ pub fn io() std.Io {
 
 export fn init_module(name: common.Slice(u8)) void {
     diag.setModule(name);
+    entity.setModule(name.intoNative());
     config = _config.Config.borrow();
     threaded = std.Io.Threaded.init(ra, .{});
 }
