@@ -4,20 +4,6 @@ Very WIP project.
 
 ## Quick start
 
-### Using Onyx CLI
-
-You can bootstrap your project with Onyx:
-
-```sh
-onyx new --zig my_controller
-```
-
-Command above will create directory `my_controller` with basic Photonyx project skeleton. You can also create project in current directory by passing dot (`.`).
-
-<!-- TODO: how to install Onyx -->
-
-### Manual installation
-
 1. Create new Zig library:
 
    ```sh
@@ -33,21 +19,23 @@ Command above will create directory `my_controller` with basic Photonyx project 
     zig fetch --save git+https://github.com/DimaCrafter/photonyx.zig
     ```
 
-4. Edit `build.zig` to make your new library dynamic and add Photonyx:
+4. Replace `build.zig`:
 
     ```zig
-    const lib = b.addLibrary(.{
-        // Here will be .static by default
-        .linkage = .dynamic,
-        .name = "My_controllers",
-        .root_module = lib_mod,
-    });
+    const std = @import("std");
+    const photonyx = @import("photonyx");
 
-    const photonyx = b.dependency("photonyx", .{
-        .target = target,
-        .optimize = optimize,
-    });
-
-    lib.root_module.addImport("photonyx", photonyx.module("photonyx"));
-    lib.linker_allow_shlib_undefined = true;
+    pub fn build(b: *std.Build) void {
+        _ = photonyx.addModule(b, .{});
+    }
     ```
+
+## Tests
+
+```sh
+zig build test -Dcore=../photonyx/target/debug/photonyx
+```
+
+Without `-Dcore` the core is taken from `PATH`.
+
+Tests in `test/` start it with a test module on a free port, so they check the library together with the core.
