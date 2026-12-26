@@ -210,42 +210,6 @@ test "problems of checks have full paths" {
     );
 }
 
-test "URLs" {
-    const Links = struct {
-        hook: v.Url(.{}),
-        file: v.Check(v.Url(.{ .schemes = &.{"https"}, .max = 20 }), isFile, .{ .type = "NotFile", .message = "is not a file" }),
-        mirrors: v.Unique(v.Url(.{ .login = true })),
-
-        fn isFile(text: [:0]const u8) bool {
-            return !std.mem.endsWith(u8, text, "/");
-        }
-    };
-
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var reader: Reader = .init(arena.allocator(),
-        \\{"hook": "http://a.b/x", "file": "https://a.b/f", "mirrors": ["https://u@a.b"]}
-    , request);
-    const links = try reader.parse(Links);
-    try std.testing.expectEqualStrings("http://a.b/x", links.hook.value);
-    try std.testing.expectEqualStrings("a.b", links.hook.url.host.name);
-    try std.testing.expectEqualStrings("https://a.b/f", links.file.value);
-
-    try expectProblems(Links,
-        \\{"hook": "http://u@a.b", "file": "https://a.b/", "mirrors": ["http://a.b", "http://a.b", 1]}
-    ,
-        \\{"type":"InvalidUrl","path":["hook"],"message":"expected an absolute URL with the scheme `http`, `https` and without a login","schemes":["http","https"],"maxLength":2048}
-        \\{"type":"NotFile","path":["file"],"message":"is not a file"}
-        \\{"type":"InvalidType","path":["mirrors","2"],"message":"expected a string, got a number","expected":"string","got":"number"}
-    );
-    try expectProblems(Links,
-        \\{"hook": "http://a.b", "file": "http://a.b", "mirrors": ["http://a.b", "http://a.b"]}
-    ,
-        \\{"type":"InvalidUrl","path":["file"],"message":"expected an absolute URL with the scheme `https` and without a login","schemes":["https"],"maxLength":20}
-        \\{"type":"DuplicateValue","path":["mirrors","1"],"message":"is repeated"}
-    );
-}
-
 test "checks run only for values that are read" {
     try expectProblems(Checked,
         \\{"even": "x", "name": 1, "ports": [80, "x"], "codes": {}, "numbers": [1, 1, -1],

@@ -17,6 +17,7 @@ const sse = @import("./sse.zig");
 const locals = @import("./locals.zig");
 const owned = @import("./owned.zig");
 const diag = @import("./diag.zig");
+const CIpAddress = @import("./net.zig").CIpAddress;
 const rate_limit = @import("./rate_limit.zig");
 const RateLimit = rate_limit.RateLimit;
 const query_json = @import("./query.zig");
@@ -54,13 +55,6 @@ pub const ResponseState = enum(u8) {
     sent,
     failed,
     client_gone,
-};
-
-const CIpAddress = extern struct {
-    /// 4 or 6
-    family: u8,
-    /// IPv4 address takes the first 4 bytes
-    bytes: [16]u8,
 };
 
 const CQueryPair = extern struct { name: OptStr, value: OptStr };
@@ -257,12 +251,7 @@ pub const HttpContext = opaque {
 
     /// Address of the client, the same as `address`. The port is 0.
     pub fn ip(self: *const HttpContext) std.Io.net.IpAddress {
-        const raw = http_context_get_ip(self);
-
-        return switch (raw.family) {
-            4 => .{ .ip4 = .{ .bytes = raw.bytes[0..4].*, .port = 0 } },
-            else => .{ .ip6 = .{ .bytes = raw.bytes, .port = 0 } },
-        };
+        return http_context_get_ip(self).intoNative();
     }
 
     pub inline fn method(self: *const HttpContext) HttpMethod {
