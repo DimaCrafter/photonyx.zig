@@ -17,6 +17,8 @@ const sse = @import("./sse.zig");
 const locals = @import("./locals.zig");
 const owned = @import("./owned.zig");
 const diag = @import("./diag.zig");
+const rate_limit = @import("./rate_limit.zig");
+const RateLimit = rate_limit.RateLimit;
 const query_json = @import("./query.zig");
 const path_param = @import("./param.zig");
 const Error = @import("./error.zig").Error;
@@ -30,6 +32,7 @@ extern "C" fn http_context_get_session(ctx: *HttpContext) callconv(.c) *Session;
 extern "C" fn http_context_get_address(ctx: *HttpContext) callconv(.c) Slice(u8);
 extern "C" fn http_context_get_peer_address(ctx: *HttpContext) callconv(.c) Slice(u8);
 extern "C" fn http_context_get_ip(ctx: *const HttpContext) callconv(.c) CIpAddress;
+extern "C" fn http_context_limit(ctx: *HttpContext, key: Slice(u8), max: u32, window_secs: u32) callconv(.c) bool;
 extern "C" fn http_context_get_method(ctx: *const HttpContext) callconv(.c) HttpMethod;
 extern "C" fn http_context_get_param(ctx: *const HttpContext, name: Str) callconv(.c) OptStr;
 extern "C" fn http_context_get_query_string(ctx: *const HttpContext) callconv(.c) Str;
@@ -304,6 +307,8 @@ pub const HttpContext = opaque {
     pub fn beginSse(self: *HttpContext) error{ClientGone}!SseStream {
         self.setHeader("content-type", "text/event-stream");
         self.setHeader("cache-control", "no-cache");
+        // Otherwise nginx holds events in its buffer
+        self.setHeader("x-accel-buffering", "no");
 
         return .{ .stream = try self.beginStream(HttpCode.ok) };
     }
@@ -378,6 +383,19 @@ pub const HttpContext = opaque {
         return error.Reported;
     }
 
+    /// Counts requests to this route from the address of the client, separately for each `key`
+    /// (tuple of strings, integers and enums). Over the limit answers 429 and returns `error.Reported`.
+    pub fn limit(self: *HttpContext, key: anytype, options: RateLimit) error{ Reported, OutOfMemory }!void {
+        var buffer: [256]u8 = undefined;
+        const size = rate_limit.keySize(key);
+        const bytes = if (size <= buffer.len) buffer[0..size] else try self.arena().alloc(u8, size);
+        rate_limit.writeKey(bytes, key);
+
+        if (!http_context_limit(self, .fromNative(bytes), options.max, options.window_secs)) {
+            return error.Reported;
+        }
+    }
+
     /// `false` when an answer is already sent, a stream is started or the client is gone.
     /// A gone client is noticed only when writing to a stream.
     pub inline fn canRespond(self: *const HttpContext) bool {
@@ -415,9 +433,9 @@ pub const HttpContext = opaque {
     }
 
     fn logIgnoredBody(self: *HttpContext, failure: Error, code: HttpCode, body_text: []const u8) void {
-        const limit = 1024;
-        const shown = body_text[0..@min(body_text.len, limit)];
-        const rest = if (body_text.len > limit) "..." else "";
+        const max_logged = 1024;
+        const shown = body_text[0..@min(body_text.len, max_logged)];
+        const rest = if (body_text.len > max_logged) "..." else "";
 
         const line = std.fmt.allocPrint(common.ra, "ignored response: {d} {s}{s}", .{ @backingInt(code), shown, rest }) catch |err| oom(err);
         defer common.ra.free(line);

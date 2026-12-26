@@ -31,6 +31,7 @@ pub const ActionHandler = router.ActionHandler;
 pub const MiddlewareFn = router.MiddlewareFn;
 pub const Router = router.Router;
 pub const MiddlewareResult = router.MiddlewareResult;
+pub const RateLimit = @import("./rate_limit.zig").RateLimit;
 
 pub const utils = @import("./utils.zig");
 pub const validator = @import("./validator/index.zig");

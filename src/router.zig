@@ -9,6 +9,7 @@ const entity = @import("./entity.zig");
 const HttpContext = entity.HttpContext;
 const HttpMethod = entity.HttpMethod;
 const Response = entity.Response;
+const RateLimit = @import("./rate_limit.zig").RateLimit;
 
 pub const ActionHandler = *const fn (*HttpContext) anyerror!void;
 const ActionHandlerC = *const fn (*HttpContext) callconv(.c) ?*Response;
@@ -48,6 +49,8 @@ pub const MiddlewareFn = *const fn (*HttpContext) anyerror!MiddlewareResult;
 const MiddlewareFnC = *const fn (*HttpContext) callconv(.c) MiddlewareResult;
 extern "C" fn router_use(router: *Router, pattern: c_str, action: MiddlewareFnC) callconv(.c) void;
 
+extern "C" fn router_limit(router: *Router, pattern: c_str, max: u32, window_secs: u32) callconv(.c) void;
+
 pub const Router = opaque {
     pub inline fn get(self: *Router, pattern: c_str, action: ActionHandler) void {
         router_register_method(self, .GET, pattern, wrapAction(action));
@@ -84,6 +87,12 @@ pub const Router = opaque {
         };
 
         router_use(self, pattern, handler.call);
+    }
+
+    /// Requests from one address to all paths that match `pattern`. The core checks it before
+    /// middlewares and answers 429 itself.
+    pub inline fn limit(self: *Router, pattern: c_str, options: RateLimit) void {
+        router_limit(self, pattern, options.max, options.window_secs);
     }
 };
 
