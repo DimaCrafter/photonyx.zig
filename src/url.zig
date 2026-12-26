@@ -118,7 +118,7 @@ fn parseIp6(text: []const u8) error{InvalidUrl}![16]u8 {
     return parsed.bytes;
 }
 
-fn parseHost(text: []const u8) error{InvalidUrl}!Url.Host {
+pub fn parseHost(text: []const u8) error{InvalidUrl}!Url.Host {
     if (text.len == 0 or text.len > 253) return error.InvalidUrl;
     const name = if (text[text.len - 1] == '.') text[0 .. text.len - 1] else text;
 

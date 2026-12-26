@@ -11,6 +11,7 @@ pub const String = string.String;
 
 pub const Time = @import("./time.zig").Time;
 pub const Url = @import("./url.zig").Url;
+pub const net = @import("./net.zig");
 
 pub const HttpCode = @import("./codes.zig").HttpCode;
 pub const Json = @import("./json.zig").Json;
