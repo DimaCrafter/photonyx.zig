@@ -190,6 +190,43 @@ test "copy of a record string is changed" {
     , &.{.{ 4, "`note` is a copy of `it.note.?`" }});
 }
 
+test "queries that return errors" {
+    try expect(
+        \\const it = try Item.find(w) orelse return;
+        \\defer it.deinit();
+        \\const other = try Item.in(tx.conn).find(w) orelse return;
+        \\defer other.deinit();
+        \\const last = Item.find(w) catch return orelse return;
+        \\last.deinit();
+        \\const owned = ctx.own(try Item.find(w)) orelse return;
+        \\const list = try Item.where(w).moveTo(ctx).all();
+        \\ctx.sendJson(.ok, .{ owned, list });
+    , &.{});
+    try expect(
+        \\const it = try Item.find(w) orelse return;
+        \\ctx.sendJson(.ok, it);
+    , &.{.{ 1, "result `it` is never freed" }});
+    try expect(
+        \\const it = try Item.find(w) orelse return;
+        \\const other = try Item.find(w) orelse return;
+        \\it.deinit();
+        \\other.deinit();
+    , &.{.{ 1, "result is not freed if `try` on line 7 fails" }});
+}
+
+test "rows free the query" {
+    try expect(
+        \\const rows = try Item.in(conn).where(w).orderBy(&.{.desc(.id)}).rows(ctx.arena(), Row);
+        \\const row = try Item.where(w).forUpdate().row(ctx.arena(), Row) orelse return;
+        \\ctx.sendJson(.ok, .{ rows, row });
+    , &.{});
+    try expect(
+        \\const q = Item.where(w).orderBy(&.{.desc(.id)});
+        \\defer q.deinit();
+        \\_ = try q.rows(ctx.arena(), Row);
+    , &.{.{ 3, "freed twice" }});
+}
+
 test "correct code" {
     const cases: []const []const u8 = &.{
         \\const q = Item.where(w);

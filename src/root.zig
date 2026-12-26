@@ -9,6 +9,7 @@ pub const Str = string.Str;
 pub const OptStr = string.OptStr;
 pub const String = string.String;
 
+pub const Time = @import("./time.zig").Time;
 pub const Url = @import("./url.zig").Url;
 
 pub const HttpCode = @import("./codes.zig").HttpCode;

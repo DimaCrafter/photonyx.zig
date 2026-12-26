@@ -5,24 +5,32 @@ const connection = @import("connection.zig");
 pub const DatabaseConnection = connection.DatabaseConnection;
 pub const ModelHandle = connection.ModelHandle;
 
-pub const Query = @import("query.zig").Query;
+pub const Transaction = connection.Transaction;
+
+const query_impl = @import("query.zig");
+pub const Query = query_impl.Query;
+pub const Order = query_impl.Order;
 
 const entity = @import("entity.zig");
 
 const insert_impl = @import("insert.zig");
-pub const InsertError = insert_impl.InsertError;
+const update_impl = @import("update.zig");
+const upsert_impl = @import("upsert.zig");
+pub const Set = update_impl.Set;
+
+const errors = @import("errors.zig");
+pub const QueryError = errors.QueryError;
+pub const WriteError = errors.WriteError;
 
 const common = @import("../common.zig");
 const diag = @import("../diag.zig");
 const Error = @import("../error.zig").Error;
-const c_str = common.c_str;
 
 const datetime = @import("../datetime.zig");
 pub const DateTime = datetime.DateTime;
 pub const current_date = datetime.current_date;
+pub const Time = @import("../time.zig").Time;
 pub const String = @import("../string.zig").String;
-
-extern "C" fn datetime_to_string(value: *const DateTime) callconv(.c) c_str;
 
 pub const CondOp = enum { eq, neq, gt, gte, lt, lte, in, contains, is_null, not_null };
 
@@ -98,8 +106,8 @@ pub const TableOptions = struct {
     auto: ?[]const u8 = null,
 };
 
-/// `W`, `F` and `I` are separate parameters because ZLS has limited depth
-pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: type, comptime options: TableOptions) type {
+/// `W`, `F`, `I`, `U` and `K` are separate parameters because ZLS has limited depth
+pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: type, comptime U: type, comptime K: type, comptime options: TableOptions) type {
     comptime {
         const fields_len = @typeInfo(T).@"struct".field_names.len;
         if (fields_len != options.columns.len or @typeInfo(W).@"struct".field_names.len != fields_len) {
@@ -113,7 +121,7 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
 
         const InsertId = insert_impl.InsertId(I, options.auto);
 
-        /// Connection given by name at runtime like `User.on("main_replica")`
+        /// Connection given at runtime like `User.on("main_replica")` or `User.in(tx.conn)`
         pub const Bound = struct {
             conn: *DatabaseConnection,
             model: *ModelHandle,
@@ -130,14 +138,14 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
                 return self.query().select(fields);
             }
 
-            pub fn count(self: Bound, conditions: W) u32 {
+            pub fn count(self: Bound, conditions: W) QueryError!u32 {
                 const json = conditionsJson(conditions);
                 defer json.deinit();
 
                 return self.conn.count(self.model, json);
             }
 
-            pub fn exists(self: Bound, conditions: W) bool {
+            pub fn exists(self: Bound, conditions: W) QueryError!bool {
                 const json = conditionsJson(conditions);
                 defer json.deinit();
 
@@ -145,7 +153,7 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
             }
 
             /// Free the result with `deinit()`
-            pub fn find(self: Bound, conditions: W) ?*T {
+            pub fn find(self: Bound, conditions: W) QueryError!?*T {
                 const limited = self.where(conditions).limit(0, 1);
                 defer limited.deinit();
 
@@ -153,8 +161,31 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
             }
 
             /// Returns the id if the model has an `auto` field
-            pub fn insert(self: Bound, values: I) InsertError!InsertId {
+            pub fn insert(self: Bound, values: I) WriteError!InsertId {
                 return insert_impl.insert(T, I, options.columns, options.auto, self.conn, self.model, values);
+            }
+
+            /// Returns the number of rows that match `conditions`, which can not be empty
+            pub fn update(self: Bound, conditions: W, values: U) WriteError!u64 {
+                const json = conditionsJson(conditions);
+                defer json.deinit();
+
+                return update_impl.update(T, U, options.columns, self.conn, self.model, json, values);
+            }
+
+            /// `key` is a value of the primary key or of a unique index: `.{ .id = 1 }`.
+            /// Changes the row with this key or inserts `key` and `changes`.
+            /// `error.Duplicate` if another unique key already has a value from `changes`.
+            pub fn upsert(self: Bound, key: K, changes: U) WriteError!void {
+                return upsert_impl.upsert(T, K, U, options.columns, self.conn, self.model, key, changes);
+            }
+
+            /// Returns the number of deleted rows, `conditions` can not be empty
+            pub fn delete(self: Bound, conditions: W) WriteError!u64 {
+                const json = conditionsJson(conditions);
+                defer json.deinit();
+
+                return update_impl.delete(self.conn, self.model, json);
             }
         };
 
@@ -205,22 +236,44 @@ pub fn Table(comptime T: type, comptime W: type, comptime F: type, comptime I: t
             return bound().select(fields);
         }
 
-        pub fn count(conditions: W) u32 {
+        pub fn count(conditions: W) QueryError!u32 {
             return bound().count(conditions);
         }
 
-        pub fn exists(conditions: W) bool {
+        pub fn exists(conditions: W) QueryError!bool {
             return bound().exists(conditions);
         }
 
         /// Free the result with `deinit()`
-        pub fn find(conditions: W) ?*T {
+        pub fn find(conditions: W) QueryError!?*T {
             return bound().find(conditions);
         }
 
         /// Returns the id if the model has an `auto` field
-        pub fn insert(values: I) InsertError!InsertId {
+        pub fn insert(values: I) WriteError!InsertId {
             return bound().insert(values);
+        }
+
+        /// Returns the number of rows that match `conditions`, which can not be empty
+        pub fn update(conditions: W, values: U) WriteError!u64 {
+            return bound().update(conditions, values);
+        }
+
+        /// `key` is a value of the primary key or of a unique index: `.{ .id = 1 }`.
+        /// Changes the row with this key or inserts `key` and `changes`.
+        /// `error.Duplicate` if another unique key already has a value from `changes`.
+        pub fn upsert(key: K, changes: U) WriteError!void {
+            return bound().upsert(key, changes);
+        }
+
+        /// Returns the number of deleted rows, `conditions` can not be empty
+        pub fn delete(conditions: W) WriteError!u64 {
+            return bound().delete(conditions);
+        }
+
+        /// `conn` is `tx.conn` or `db.<group>.conn()`
+        pub fn in(conn: *DatabaseConnection) Bound {
+            return .{ .conn = conn, .model = bound().model };
         }
 
         pub fn on(conn_name: [:0]const u8) Bound {
@@ -307,11 +360,12 @@ fn valueJson(comptime V: type, value: V, comptime column: Column) *Json {
         else => {},
     }
 
-    if (V == *DateTime) {
-        const raw = datetime_to_string(value);
-        defer common.strDeinit(raw);
-
-        return Json.initStr(raw);
+    if (V == Time) {
+        const time = if (value.micros == Time.db_now.micros) Time.now() else value;
+        var buffer: [Time.max_len]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buffer);
+        time.formatSql(&writer) catch unreachable;
+        return Json.initStr(writer.buffered());
     }
 
     return Json.from(value);

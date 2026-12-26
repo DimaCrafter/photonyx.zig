@@ -341,7 +341,16 @@ const Function = struct {
 
             .@"try" => {
                 const value = try self.eval(data.node);
+                if (value.kind != .record) {
+                    try self.leave(node, 0, true);
+                    return value;
+                }
+
+                // On an error the record was not created
+                const created = try self.state.clone(self.arena);
+                self.setAbsent(value);
                 try self.leave(node, 0, true);
+                self.state = created;
                 return value;
             },
 
@@ -350,7 +359,7 @@ const Function = struct {
                 const value = try self.eval(left);
 
                 const before = try self.state.clone(self.arena);
-                if (tree.nodeTag(node) == .@"orelse") {
+                if (tree.nodeTag(node) == .@"orelse" or value.kind == .record) {
                     self.setAbsent(value);
                 }
 
@@ -521,7 +530,7 @@ const Function = struct {
         }
 
         if (target.isModel()) {
-            if (is(name, &.{"on"})) {
+            if (is(name, &.{ "on", "in" })) {
                 return target;
             }
 
@@ -538,8 +547,13 @@ const Function = struct {
 
         switch (target.kind) {
             .query => {
-                if (is(name, &.{ "where", "select", "selectColumns", "limit", "debug" })) {
+                if (is(name, &.{ "where", "select", "selectColumns", "limit", "orderBy", "forUpdate", "debug" })) {
                     return target;
+                }
+
+                if (is(name, &.{ "rows", "row" })) {
+                    try self.free(target, name_token, .freed);
+                    return .other;
                 }
 
                 if (is(name, &.{ "first", "all" })) {
