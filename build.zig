@@ -129,31 +129,34 @@ pub fn addRoutes(b: *std.Build, options: RoutesOptions) *std.Build.Step {
 }
 
 pub const LintOptions = struct {
+    /// Root file of the module, relative to `build.zig`
+    root: []const u8 = "src/root.zig",
     /// Directories with the module sources, relative to `build.zig`
     paths: []const []const u8 = &.{"src"},
 };
 
 /// Adds the `lint` step: finds queries and records that are not freed or are freed twice,
-/// and strings of freed records in local values
+/// strings of freed records in local values, and functions for the core that it never calls
 ///
 ///     _ = @import("photonyx").addLint(b, .{});
 pub fn addLint(b: *std.Build, options: LintOptions) *std.Build.Step {
-    const leaks = b.addExecutable(.{
-        .name = "photonyx-leaks",
+    const lint = b.addExecutable(.{
+        .name = "photonyx-lint",
         .root_module = b.createModule(.{
-            .root_source_file = b.dependencyFromBuildZig(@This(), .{}).path("tools/leaks.zig"),
+            .root_source_file = b.dependencyFromBuildZig(@This(), .{}).path("tools/lint.zig"),
             .target = b.graph.host,
             .optimize = .debug,
         }),
     });
 
-    const run = b.addRunArtifact(leaks);
+    const run = b.addRunArtifact(lint);
     // Sources are not inputs of the step, so it can not be cached
     run.has_side_effects = true;
     run.setCwd(b.path("."));
+    run.addArg(options.root);
     run.addArgs(options.paths);
 
-    const step = b.step("lint", "Find database queries and records that are not freed");
+    const step = b.step("lint", "Find records that are not freed and exports that are never called");
     step.dependOn(&run.step);
     return step;
 }

@@ -4,78 +4,13 @@ const Node = Ast.Node.Index;
 const Allocator = std.mem.Allocator;
 const Error = Allocator.Error;
 
+const lint = @import("lint.zig");
+const Problem = lint.Problem;
+
 // Finds database queries and records that are never freed, or are freed twice,
 // strings of freed records that are stored with `setLocal`, and copies of record strings that are changed.
 // There are no types in the AST, so models are recognized by names: `@import("db").<group>.<Model>`.
 // When a value leaves the function in a way that is not understood, nothing is reported.
-
-pub fn main(init: std.process.Init) !void {
-    const arena = init.arena.allocator();
-    const io = init.io;
-
-    const args = try init.minimal.args.toSlice(arena);
-    if (args.len < 2) {
-        std.process.fatal("usage: leaks <dir>...", .{});
-    }
-
-    var out: std.Io.Writer.Allocating = .init(arena);
-    var count: usize = 0;
-    for (args[1..]) |root| {
-        var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
-            std.process.fatal("failed to open {s}: {t}", .{ root, err });
-        };
-        defer dir.close(io);
-
-        var paths: std.ArrayList([]const u8) = .empty;
-        var walker = try dir.walk(arena);
-        while (try walker.next(io)) |entry| {
-            if (entry.kind == .file and std.mem.endsWith(u8, entry.basename, ".zig")) {
-                try paths.append(arena, try arena.dupe(u8, entry.path));
-            }
-        }
-
-        std.mem.sort([]const u8, paths.items, {}, struct {
-            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.lessThan(u8, a, b);
-            }
-        }.lessThan);
-
-        for (paths.items) |path| {
-            const source = try dir.readFileAllocOptions(io, path, arena, .unlimited, .of(u8), 0);
-            const tree = try Ast.parse(arena, source, .{ .mode = .zig });
-            if (tree.errors.len != 0) {
-                continue;
-            }
-
-            for (try analyze(arena, &tree)) |problem| {
-                const location = tree.tokenLocation(0, problem.token);
-                try out.writer.print("{s}{c}{s}:{d}:{d}: error: {s}\n{s}\n", .{
-                    root,
-                    std.fs.path.sep,
-                    path,
-                    location.line + 1,
-                    location.column + 1,
-                    problem.message,
-                    source[location.line_start..location.line_end],
-                });
-
-                try out.writer.splatByteAll(' ', location.column);
-                try out.writer.writeAll("^\n");
-                count += 1;
-            }
-        }
-    }
-
-    if (count != 0) {
-        try std.Io.File.stderr().writeStreamingAll(io, out.written());
-        std.process.exit(1);
-    }
-}
-
-pub const Problem = struct {
-    token: Ast.TokenIndex,
-    message: []const u8,
-};
 
 pub fn analyze(arena: Allocator, tree: *const Ast) Error![]const Problem {
     var globals: std.StringHashMapUnmanaged(Node) = .empty;
@@ -103,7 +38,7 @@ pub fn analyze(arena: Allocator, tree: *const Ast) Error![]const Problem {
         }
 
         for (function.problems.items) |problem| {
-            if (!isIgnored(tree, problem.token)) try problems.append(arena, problem);
+            if (!lint.isIgnored(tree, problem.token)) try problems.append(arena, problem);
         }
     }
 
@@ -114,17 +49,6 @@ pub fn analyze(arena: Allocator, tree: *const Ast) Error![]const Problem {
     }.lessThan);
 
     return problems.items;
-}
-
-/// `// lint: ignore` on the same line or on the line above
-fn isIgnored(tree: *const Ast, token: Ast.TokenIndex) bool {
-    const location = tree.tokenLocation(0, token);
-    const above = std.mem.trimEnd(u8, tree.source[0..location.line_start], "\r\n");
-    const start = if (std.mem.lastIndexOfScalar(u8, above, '\n')) |i| i + 1 else 0;
-    const previous = std.mem.trim(u8, above[start..], " \t");
-
-    return std.mem.indexOf(u8, tree.source[location.line_start..location.line_end], "// lint: ignore") != null or
-        std.mem.startsWith(u8, previous, "// lint: ignore");
 }
 
 const Value = struct {

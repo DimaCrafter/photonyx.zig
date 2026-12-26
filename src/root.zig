@@ -73,3 +73,22 @@ export fn init_module(name: common.Slice(u8)) void {
     config = _config.Config.borrow();
     threaded = std.Io.Threaded.init(ra, .{});
 }
+
+comptime {
+    const module = @import("root");
+    if (@hasDecl(module, "startup")) {
+        const info = @typeInfo(@TypeOf(module.startup)).@"fn";
+        // Otherwise the module exports it itself
+        if (std.meta.activeTag(info.attrs.@"callconv") == .auto) {
+            @export(&startModule, .{ .name = "startup" });
+        }
+    }
+}
+
+fn startModule() callconv(.c) void {
+    const result: anyerror!void = @import("root").startup();
+    result catch |failure| {
+        if (failure != error.Reported) diag.err("Start module", failure);
+        std.process.exit(1);
+    };
+}
