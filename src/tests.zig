@@ -12,4 +12,5 @@ test {
     _ = @import("sse.zig");
     _ = @import("string_test.zig");
     _ = @import("time.zig");
+    _ = @import("url.test.zig");
 }

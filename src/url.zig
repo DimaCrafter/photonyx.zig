@@ -1,3 +1,5 @@
+const std = @import("std");
+
 const string = @import("./string.zig");
 const Str = string.Str;
 const OptStr = string.OptStr;
@@ -97,6 +99,45 @@ pub const Url = struct {
             .path = url.path.slice(),
             .query = if (url.query.get()) |query| query.slice() else null,
         };
+    }
+
+    /// Decodes `%20` in one part of a URL. Split the URL before the call:
+    /// a decoded `/` or `&` looks like a separator. `+` stays as it is.
+    pub fn decode(part: []const u8, buffer: []u8) error{ InvalidEncoding, NoSpaceLeft }![]const u8 {
+        var len: usize = 0;
+        var i: usize = 0;
+        while (i < part.len) : (len += 1) {
+            if (len == buffer.len) return error.NoSpaceLeft;
+
+            if (part[i] != '%') {
+                buffer[len] = part[i];
+                i += 1;
+                continue;
+            }
+
+            if (part.len - i < 3) return error.InvalidEncoding;
+            _ = std.fmt.hexToBytes(buffer[len..][0..1], part[i + 1 ..][0..2]) catch return error.InvalidEncoding;
+            i += 3;
+        }
+
+        return buffer[0..len];
+    }
+
+    /// Decoded last segment of `path`, safe to use as a name inside of a directory.
+    /// A buffer of `Options.max` bytes is always enough.
+    pub fn fileName(self: Url, buffer: []u8) error{ NoFileName, NoSpaceLeft }![]const u8 {
+        const start = if (std.mem.findScalarLast(u8, self.path, '/')) |slash| slash + 1 else 0;
+        const name = decode(self.path[start..], buffer) catch |err| return switch (err) {
+            error.InvalidEncoding => error.NoFileName,
+            error.NoSpaceLeft => error.NoSpaceLeft,
+        };
+
+        for (name) |byte| {
+            if (std.ascii.isControl(byte) or byte == '/' or byte == '\\') return error.NoFileName;
+        }
+
+        if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return error.NoFileName;
+        return name;
     }
 
     pub fn intoJson(self: Url) *Json {

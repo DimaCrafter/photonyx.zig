@@ -70,6 +70,10 @@ pub fn urlParts(_: Allocator) !void {
     try expectEqual(8443, url.port);
     try expectEqualStrings("/a%2Fb", url.path);
     try expectEqualStrings("x=/y", url.query.?);
+
+    var buffer: [16]u8 = undefined;
+    const file = try p.Url.parse("https://a.b/c/d%2B1.txt?x=/y#/z", .{});
+    try expectEqualStrings("d+1.txt", try file.fileName(&buffer));
 }
 
 pub fn urlHosts(_: Allocator) !void {
