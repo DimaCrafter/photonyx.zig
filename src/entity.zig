@@ -359,8 +359,8 @@ pub const HttpContext = opaque {
         return error.Reported;
     }
 
-    /// Answers with the standard error body and logs nothing: `problem` is a struct with `type`, `message`,
-    /// optional `errors` and any other fields for the client.
+    /// Answers with the standard error body and logs nothing: `problem` is `p.Problem` or another struct
+    /// with `type`, `message`, optional `errors` and any other fields for the client.
     /// Return the result from the handler or middleware: `return ctx.reject(...)`.
     pub fn reject(self: *HttpContext, code: HttpCode, problem: anytype) error{Reported} {
         comptime checkProblem(@TypeOf(problem), &.{ "type", "message" });

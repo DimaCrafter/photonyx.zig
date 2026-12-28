@@ -9,6 +9,7 @@ const DatabaseConnection = @import("./models/connection.zig").DatabaseConnection
 const QueryError = @import("./models/errors.zig").QueryError;
 const checkQuery = @import("./models/errors.zig").check;
 const Error = @import("./Error.zig");
+const Problem = @import("./Problem.zig");
 const diag = @import("./diag.zig");
 
 const HandlerResult = enum(u8) {
@@ -431,8 +432,6 @@ pub const JobContext = opaque {
         job_context_reject(self, .from(problem.type), .from(problem.message));
         return error.Reported;
     }
-
-    pub const Problem = struct { type: []const u8, message: []const u8 };
 
     /// 0..100 of the current step, saved not more than once a second
     pub fn setProgress(self: *JobContext, percent: u8) void {

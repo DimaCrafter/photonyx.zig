@@ -48,6 +48,7 @@ pub const meta = @import("./meta.zig");
 pub const models = @import("./models/index.zig");
 
 pub const Error = @import("./Error.zig");
+pub const Problem = @import("./Problem.zig");
 
 const diag = @import("./diag.zig");
 

@@ -47,8 +47,10 @@ fn getFailure(_: *p.HttpContext) !void {
     return error.PricesNotFound;
 }
 
+const user_exists = p.Problem{ .type = "UserExists", .message = "User exists" };
+
 fn getRejection(ctx: *p.HttpContext) !void {
-    return ctx.reject(.conflict, .{ .type = "UserExists", .message = "User exists" });
+    return ctx.reject(.conflict, user_exists);
 }
 
 fn getEvents(ctx: *p.HttpContext) !void {
