@@ -22,7 +22,7 @@ const rate_limit = @import("./rate_limit.zig");
 const RateLimit = rate_limit.RateLimit;
 const query_json = @import("./query.zig");
 const path_param = @import("./param.zig");
-const Error = @import("./error.zig").Error;
+const Error = @import("./Error.zig");
 const oom = diag.oom;
 
 extern "C" fn http_context_set_response(ctx: *HttpContext, res: *Response) callconv(.c) void;

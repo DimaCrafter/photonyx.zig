@@ -1,7 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 
-const Url = @import("./url.zig").Url;
+const Url = @import("./Url.zig");
 
 fn withPath(path: []const u8) Url {
     return .{

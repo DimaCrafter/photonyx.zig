@@ -4,7 +4,7 @@ const c_str = common.c_str;
 
 const Json = @import("./json.zig").Json;
 const Reader = @import("./reader.zig").Reader;
-const Error = @import("./error.zig").Error;
+const Error = @import("./Error.zig");
 const diag = @import("./diag.zig");
 
 extern "C" fn get_config() callconv(.c) *const Config;

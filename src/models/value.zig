@@ -2,7 +2,7 @@ const std = @import("std");
 
 const common = @import("../common.zig");
 const Slice = common.Slice;
-const Time = @import("../time.zig").Time;
+const Time = @import("../Time.zig");
 const Column = @import("index.zig").Column;
 
 /// `FieldValue` in photonyx/bindings, the order of kinds must match

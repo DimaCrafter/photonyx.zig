@@ -24,12 +24,12 @@ pub const WriteError = errors.WriteError;
 
 const common = @import("../common.zig");
 const diag = @import("../diag.zig");
-const Error = @import("../error.zig").Error;
+const Error = @import("../Error.zig");
 
 const datetime = @import("../datetime.zig");
 pub const DateTime = datetime.DateTime;
 pub const current_date = datetime.current_date;
-pub const Time = @import("../time.zig").Time;
+pub const Time = @import("../Time.zig");
 pub const String = @import("../string.zig").String;
 
 pub const CondOp = enum { eq, neq, gt, gte, lt, lte, in, contains, is_null, not_null };

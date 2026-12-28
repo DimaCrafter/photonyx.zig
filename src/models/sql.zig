@@ -4,8 +4,8 @@ const Allocator = std.mem.Allocator;
 const common = @import("../common.zig");
 const Slice = common.Slice;
 const diag = @import("../diag.zig");
-const Error = @import("../error.zig").Error;
-const Time = @import("../time.zig").Time;
+const Error = @import("../Error.zig");
+const Time = @import("../Time.zig");
 
 const DatabaseConnection = @import("connection.zig").DatabaseConnection;
 const errors = @import("errors.zig");

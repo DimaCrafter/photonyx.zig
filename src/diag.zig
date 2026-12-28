@@ -3,7 +3,7 @@ const builtin = @import("builtin");
 
 const common = @import("./common.zig");
 const Slice = common.Slice;
-const Error = @import("./error.zig").Error;
+const Error = @import("./Error.zig");
 const HttpContext = @import("./entity.zig").HttpContext;
 
 const Level = enum(u8) { debug, info, ok, warn, err };

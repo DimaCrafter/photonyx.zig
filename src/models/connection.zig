@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Json = @import("../json.zig").Json;
 const diag = @import("../diag.zig");
-const Error = @import("../error.zig").Error;
+const Error = @import("../Error.zig");
 const entity = @import("entity.zig");
 const errors = @import("errors.zig");
 const sql_impl = @import("sql.zig");

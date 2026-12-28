@@ -9,8 +9,8 @@ pub const Str = string.Str;
 pub const OptStr = string.OptStr;
 pub const String = string.String;
 
-pub const Time = @import("./time.zig").Time;
-pub const Url = @import("./url.zig").Url;
+pub const Time = @import("./Time.zig");
+pub const Url = @import("./Url.zig");
 pub const net = @import("./net.zig");
 
 pub const HttpCode = @import("./codes.zig").HttpCode;
@@ -47,8 +47,7 @@ pub const validator = @import("./validator/index.zig");
 pub const meta = @import("./meta.zig");
 pub const models = @import("./models/index.zig");
 
-const errors = @import("./error.zig");
-pub const Error = errors.Error;
+pub const Error = @import("./Error.zig");
 
 const diag = @import("./diag.zig");
 

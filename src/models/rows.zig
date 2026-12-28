@@ -3,7 +3,7 @@ const Allocator = std.mem.Allocator;
 
 const DateTime = @import("../datetime.zig").DateTime;
 const String = @import("../string.zig").String;
-const Time = @import("../time.zig").Time;
+const Time = @import("../Time.zig");
 
 /// Copies the fields of `Row` from a record of the model
 pub fn copy(comptime Row: type, arena: Allocator, record: anytype) Allocator.Error!Row {

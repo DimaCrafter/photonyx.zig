@@ -2,7 +2,7 @@ const std = @import("std");
 
 const common = @import("./common.zig");
 const Json = @import("./json.zig").Json;
-const Time = @import("./time.zig").Time;
+const Time = @import("./Time.zig");
 
 extern fn datetime_from_micros(timestamp: i64) callconv(.c) *DateTime;
 extern fn datetime_deinit(value: *DateTime) callconv(.c) void;

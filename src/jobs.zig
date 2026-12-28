@@ -8,7 +8,7 @@ const Json = @import("./json.zig").Json;
 const DatabaseConnection = @import("./models/connection.zig").DatabaseConnection;
 const QueryError = @import("./models/errors.zig").QueryError;
 const checkQuery = @import("./models/errors.zig").check;
-const Error = @import("./error.zig").Error;
+const Error = @import("./Error.zig");
 const diag = @import("./diag.zig");
 
 const HandlerResult = enum(u8) {
@@ -500,7 +500,7 @@ test "payload and state survive a restart" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
 
-    const Time = @import("./time.zig").Time;
+    const Time = @import("./Time.zig");
     const Payload = struct { name: []const u8, at: Time, kind: enum { a, b } = .a, size: ?u64 = null };
     const value: Payload = .{ .name = "\xff \"я\"", .at = .fromSeconds(-5), .kind = .b, .size = std.math.maxInt(u64) };
 

@@ -9,7 +9,7 @@ const Slice = common.Slice;
 const errors = @import("error.zig");
 pub const ValidationError = errors.ValidationError;
 const reader = @import("../reader.zig");
-const ParsedUrl = @import("../url.zig").Url;
+const ParsedUrl = @import("../Url.zig");
 
 pub fn Range(comptime T: type, min: T, max: T) type {
     if (min > max) {

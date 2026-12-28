@@ -1,6 +1,6 @@
 const common = @import("../common.zig");
 const Slice = common.Slice;
-const Time = @import("../time.zig").Time;
+const Time = @import("../Time.zig");
 
 const connection = @import("connection.zig");
 const DatabaseConnection = connection.DatabaseConnection;
