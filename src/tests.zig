@@ -2,6 +2,7 @@
 
 test {
     _ = @import("error.zig");
+    _ = @import("jobs.zig");
     _ = @import("locals.zig");
     _ = @import("models/sql.zig");
     _ = @import("net.test.zig");

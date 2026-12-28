@@ -37,11 +37,13 @@ test "functions that are never called" {
         \\pub fn provide_routes(router: *p.Router) void {}
         \\fn provide_middlewares(router: *p.Router) void {}
         \\pub inline fn provide_models() void {}
+        \\pub fn provide_jobs(jobs: *p.Jobs) void {}
     , &.{
         .{ 1, "`startup` is never called: add `pub`" },
         .{ 2, "`provide_routes` is never called: add `export`" },
         .{ 3, "`provide_middlewares` is never called: add `export`" },
         .{ 4, "`provide_models` is never called: add `export`" },
+        .{ 5, "`provide_jobs` is never called: add `export`" },
     });
 }
 
@@ -51,11 +53,13 @@ test "names that a Zig module can not use" {
         \\fn rs_link() void {}
         \\pub export fn provide_database() void {}
         \\pub fn provide_session_store() void {}
+        \\pub fn provide_job_store() void {}
     , &.{
         .{ 1, "`init_module` is already exported by photonyx.zig: rename the function" },
         .{ 2, "`rs_link` is supported only in Rust modules: rename the function" },
         .{ 3, "`provide_database` is supported only in Rust modules: rename the function" },
         .{ 4, "`provide_session_store` is supported only in Rust modules: rename the function" },
+        .{ 5, "`provide_job_store` is supported only in Rust modules: rename the function" },
     });
 }
 

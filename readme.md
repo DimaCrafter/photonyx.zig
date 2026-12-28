@@ -36,6 +36,7 @@ Very WIP project.
 zig build test -Dcore=../photonyx/target/debug/photonyx
 ```
 
-Without `-Dcore` the core is taken from `PATH`.
+Without `-Dcore` the core is taken from `PATH`. Tests of durable jobs also need `-Dmysql=<path to libphotonyx_mysql.so>`
+and `PHOTONYX_TEST_MYSQL_URL` or `PHOTONYX_TEST_MARIADB_URL`.
 
 Tests in `test/` start it with a test module on a free port, so they check the library together with the core.

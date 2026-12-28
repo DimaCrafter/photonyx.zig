@@ -22,10 +22,12 @@ const rules: std.StaticStringMap(Rule) = .initComptime(.{
     .{ "startup", .public },
     .{ "provide_routes", .exported },
     .{ "provide_middlewares", .exported },
+    .{ "provide_jobs", .exported },
     .{ "provide_models", .exported },
     .{ "init_module", .library },
     .{ "rs_link", .rust },
     .{ "provide_database", .rust },
+    .{ "provide_job_store", .rust },
     .{ "provide_session_store", .rust },
 });
 

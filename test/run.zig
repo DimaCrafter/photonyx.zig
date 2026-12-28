@@ -6,6 +6,10 @@ const testing = std.testing;
 const build_options = @import("build_options");
 const Core = @import("Core.zig");
 
+test {
+    _ = @import("jobs/jobs.test.zig");
+}
+
 const startup_config =
     \\{"http": {"port": $port}, "sources": {}}
 ;

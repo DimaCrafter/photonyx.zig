@@ -28,6 +28,8 @@ client: std.http.Client,
 pub const Options = struct {
     /// Path to the built module
     module: []const u8,
+    /// Path to the built driver
+    driver: ?[]const u8 = null,
     /// `$port` is replaced with a free port
     config: []const u8 = default_config,
 };
@@ -67,6 +69,11 @@ pub fn stop(self: *Core) void {
     self.output.deinit();
     self.child.kill(io);
     self.tmp.cleanup();
+}
+
+/// As after a power failure, but `stop` is still required
+pub fn crash(self: *Core) !void {
+    try std.posix.kill(self.child.id.?, .KILL);
 }
 
 pub fn waitLog(self: *Core, text: []const u8) !void {
@@ -205,6 +212,12 @@ fn prepare(arena: Allocator, options: Options, port: u16) !std.testing.TmpDir {
     const link = try std.fmt.allocPrint(arena, "modules/test{s}", .{std.fs.path.extension(module)});
     try tmp.dir.createDir(io, "modules", .default_dir);
     try tmp.dir.symLink(io, module, link, .{});
+
+    if (options.driver) |path| {
+        const driver = try Io.Dir.cwd().realPathFileAlloc(io, path, arena);
+        const driver_link = try std.fmt.allocPrint(arena, "modules/driver{s}", .{std.fs.path.extension(driver)});
+        try tmp.dir.symLink(io, driver, driver_link, .{});
+    }
 
     const config = try std.mem.replaceOwned(u8, arena, options.config, "$port", try std.fmt.allocPrint(arena, "{d}", .{port}));
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });

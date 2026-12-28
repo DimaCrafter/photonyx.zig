@@ -39,9 +39,13 @@ fn addTests(
     const options = b.addOptions();
     const core = b.option([]const u8, "core", "Path to the core for `test` (default: photonyx from PATH)");
     options.addOption([]const u8, "core", core orelse "photonyx");
+    const mysql = b.option([]const u8, "mysql", "Path to the built photonyx-mysql for `test`, tests with a database are skipped without it");
+    options.addOption(?[]const u8, "mysql", mysql);
 
     for ([_][2][]const u8{
         .{ "module", "test/module.zig" },
+        .{ "jobs", "test/jobs/module.zig" },
+        .{ "bad_jobs", "test/jobs/bad.zig" },
         .{ "startup_error", "test/startup/error.zig" },
         .{ "startup_void", "test/startup/void.zig" },
         .{ "startup_export", "test/startup/export.zig" },
@@ -56,6 +60,7 @@ fn addTests(
                 .root_source_file = b.path(path),
                 .target = target,
                 .optimize = optimize,
+                .link_libc = true,
                 .imports = &.{.{ .name = "photonyx", .module = photonyx }},
             }),
         });
@@ -96,7 +101,7 @@ pub const ModuleOptions = struct {
     lint: bool = true,
 };
 
-/// Adds everything that a usual module needs (models, routes, lint, test).
+/// Adds everything that a usual module needs (models, routes, jobs, lint, test).
 /// Returns dynamic library compile step.
 ///
 ///     _ = @import("photonyx").addModule(b, .{});
@@ -130,7 +135,8 @@ pub fn addModule(b: *std.Build, options: ModuleOptions) *std.Build.Step.Compile 
             lib.step.dependOn(models.step);
         }
 
-        if (hasControllers(b, project, file)) lib.step.dependOn(addRoutes(b, .{ .project = project }));
+        if (hasSources(b, project, file, "controllers")) lib.step.dependOn(addRoutes(b, .{ .project = project }));
+        if (hasSources(b, project, file, "jobs")) lib.step.dependOn(addJobs(b, .{ .project = project }));
     }
 
     // Without the `lib` prefix, as the core takes the name of the module from the file
@@ -196,11 +202,11 @@ fn hasModels(project: Project) bool {
     return dbs != .object or dbs.object.count() != 0;
 }
 
-fn hasControllers(b: *std.Build, project: std.Build.LazyPath, file: Project) bool {
-    if (file.root.contains("controllers")) return true;
+fn hasSources(b: *std.Build, project: std.Build.LazyPath, file: Project, comptime key: []const u8) bool {
+    if (file.root.contains(key)) return true;
 
     if (!watchDir(b, project.dirname().path(b, "src"), b.pathJoin(&.{ file.dir, "src" }))) return false;
-    return isDir(b, b.pathJoin(&.{ file.dir, "src/controllers" }));
+    return isDir(b, b.pathJoin(&.{ file.dir, "src/" ++ key }));
 }
 
 /// The configuration is cached, so it has to be repeated when files appear in the directory or disappear.
@@ -293,21 +299,56 @@ pub const RoutesOptions = struct {
 ///         @import("routes.gen.zig").register(router);
 ///     }
 pub fn addRoutes(b: *std.Build, options: RoutesOptions) *std.Build.Step {
-    const project = readProject(b, "addRoutes", options.project);
-    const sub_path = if (project.root.get("controllers")) |value|
+    const step = addCollector(b, "addRoutes", options.project, "controllers", "routes");
+    b.step("routes", "Generate route registration").dependOn(step);
+    return step;
+}
+
+pub const JobsOptions = struct {
+    /// Project file `photonyx.json` location
+    project: std.Build.LazyPath,
+};
+
+/// Generates `jobs.gen.zig` next to the jobs directory (`jobs` of the project file, default
+/// `src/jobs`) from its files with a public `setup`. Compile steps of the module must depend on
+/// the result.
+///
+///     lib.step.dependOn(@import("photonyx").addJobs(b, .{ .project = b.path("photonyx.json") }));
+///
+/// Then in `src/root.zig`:
+///
+///     pub export fn provide_jobs(jobs: *p.Jobs) void {
+///         @import("jobs.gen.zig").register(jobs);
+///     }
+pub fn addJobs(b: *std.Build, options: JobsOptions) *std.Build.Step {
+    const step = addCollector(b, "addJobs", options.project, "jobs", "jobs");
+    b.step("jobs", "Generate job registration").dependOn(step);
+    return step;
+}
+
+/// Runs `onyx <command> generate` for files of the directory from `key` of the project file
+fn addCollector(
+    b: *std.Build,
+    comptime caller: []const u8,
+    project_path: std.Build.LazyPath,
+    comptime key: []const u8,
+    comptime command: []const u8,
+) *std.Build.Step {
+    const project = readProject(b, caller, project_path);
+    const sub_path = if (project.root.get(key)) |value|
         switch (value) {
             .string => |string| string,
-            else => std.process.fatal("addRoutes: {s}: `controllers` must be a string", .{project.path}),
+            else => std.process.fatal(caller ++ ": {s}: `" ++ key ++ "` must be a string", .{project.path}),
         }
     else
-        "src/controllers";
+        "src/" ++ key;
 
     const absolute = std.fs.path.isAbsolute(sub_path);
-    const controllers = if (absolute) b.graph.cwdRelativePath(sub_path) else options.project.dirname().path(b, sub_path);
+    const sources = if (absolute) b.graph.cwdRelativePath(sub_path) else project_path.dirname().path(b, sub_path);
 
     const dir_path = if (absolute) sub_path else b.pathJoin(&.{ project.dir, sub_path });
     const handle = std.Io.Dir.cwd().openDir(b.graph.io, dir_path, .{}) catch |err| {
-        std.process.fatal("addRoutes: failed to open the controllers directory {s}: {t}", .{ dir_path, err });
+        std.process.fatal(caller ++ ": failed to open the " ++ key ++ " directory {s}: {t}", .{ dir_path, err });
     };
     handle.close(b.graph.io);
 
@@ -322,17 +363,15 @@ pub fn addRoutes(b: *std.Build, options: RoutesOptions) *std.Build.Step {
 
     // The copy makes contents of the directory an input of the step, new files included
     const parse = b.addRunArtifact(decls);
-    parse.addDirectoryArg2(b.addWriteFiles().addCopyDirectory(controllers, "controllers", .{}), .{});
+    parse.addDirectoryArg2(b.addWriteFiles().addCopyDirectory(sources, key, .{}), .{});
     const decls_json = parse.addOutputFileArg("decls.json");
 
-    const gen = std.Build.Step.Run.create(b, "onyx routes generate");
+    const gen = std.Build.Step.Run.create(b, "onyx " ++ command ++ " generate");
     gen.has_side_effects = true;
-    gen.addArgs(&.{ onyxPath(b), "routes", "generate", "--lang", "zig", "--protocol", onyx_protocol });
+    gen.addArgs(&.{ onyxPath(b), command, "generate", "--lang", "zig", "--protocol", onyx_protocol });
     gen.addArg("--project");
-    gen.addFileArg(options.project);
+    gen.addFileArg(project_path);
     gen.addFileArg(decls_json);
-
-    b.step("routes", "Generate route registration").dependOn(&gen.step);
     return &gen.step;
 }
 

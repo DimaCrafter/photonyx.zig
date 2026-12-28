@@ -33,6 +33,15 @@ pub const Router = router.Router;
 pub const MiddlewareResult = router.MiddlewareResult;
 pub const RateLimit = @import("./rate_limit.zig").RateLimit;
 
+const jobs = @import("./jobs.zig");
+pub const Job = jobs.Job;
+pub const StepJob = jobs.StepJob;
+pub const Jobs = jobs.Jobs;
+pub const JobContext = jobs.JobContext;
+pub const JobFailure = jobs.JobFailure;
+pub const JobInfo = jobs.JobInfo;
+pub const JobStatus = jobs.JobStatus;
+
 pub const utils = @import("./utils.zig");
 pub const validator = @import("./validator/index.zig");
 pub const meta = @import("./meta.zig");
@@ -71,6 +80,7 @@ pub fn io() std.Io {
 export fn init_module(name: common.Slice(u8)) void {
     diag.setModule(name);
     entity.setModule(name.intoNative());
+    jobs.setModule(name.intoNative());
     config = _config.Config.borrow();
     threaded = std.Io.Threaded.init(ra, .{});
 }
